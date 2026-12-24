@@ -1,0 +1,61 @@
+diff --git a/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.cpp b/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.cpp
+index d23d7b2..bd1dbb6 100644
+--- a/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.cpp
++++ b/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.cpp
+@@ -182,6 +182,7 @@ struct AsyncPluginDeleter  : private juce::Timer,
+     ~AsyncPluginDeleter() override
+     {
+         stopTimer();
++        deletingAll = true;
+ 
+         while (plugins.size() > 0)
+             timerCallback();
+@@ -195,7 +196,12 @@ struct AsyncPluginDeleter  : private juce::Timer,
+     {
+         if (p)
+         {
++            // KORD: stop the plugin now, delete it later. Some plugins (e.g. convolution reverbs)
++            // run their own worker threads; deleting right after deactivating can free memory those
++            // threads are still using. A second's grace lets them finish.
++            p->releaseResources();
+             plugins.add (p.release());
++            queuedAt.add (juce::Time::getMillisecondCounter());
+             startTimer (100);
+         }
+     }
+@@ -204,6 +210,7 @@ struct AsyncPluginDeleter  : private juce::Timer,
+     {
+         if (plugins.size() > 0)
+         {
++            const juce::ScopedValueSetter<bool> all (deletingAll, true);
+             timerCallback();
+             return true;
+         }
+@@ -222,18 +229,25 @@ struct AsyncPluginDeleter  : private juce::Timer,
+         if (recursive)
+             return;
+ 
+-        CRASH_TRACER_PLUGIN (plugins.getLast()->getName().toUTF8());
++        // KORD: oldest first, and only once it has had its grace period (not at shutdown).
++        if (! deletingAll && juce::Time::getMillisecondCounter() - (juce::uint32) queuedAt.getFirst() < 1000)
++            return;
++
++        CRASH_TRACER_PLUGIN (plugins.getFirst()->getName().toUTF8());
+ 
+         const juce::ScopedValueSetter<bool> setter (recursive, true, false);
+ 
+         juce::Component modal;
+         modal.enterModalState (false);
+ 
+-        plugins.removeLast();
++        plugins.remove (0);
++        queuedAt.remove (0);
+     }
+ 
+ private:
+     juce::OwnedArray<juce::AudioPluginInstance> plugins;
++    juce::Array<juce::int64> queuedAt;
++    bool deletingAll = false;
+     bool recursive = false;
+ 
+     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AsyncPluginDeleter)

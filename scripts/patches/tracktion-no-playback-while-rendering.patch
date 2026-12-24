@@ -1,0 +1,17 @@
+diff --git a/modules/tracktion_engine/playback/tracktion_TransportControl.cpp b/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
+index ca969c8..493c53d 100644
+--- a/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
++++ b/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
+@@ -833,6 +833,12 @@ void TransportControl::ensureContextAllocated (bool alwaysReallocate)
+     if (! edit.shouldPlay())
+         return;
+ 
++    // MIXCHIVE PATCH: never attach live playback while the Edit is rendering. The device
++    // callback would otherwise process the same plugins as the render thread at the same time.
++    // ScopedRenderStatus reallocates once the last render finishes.
++    if (edit.isRendering())
++        return;
++
+     const auto start = position.get();
+ 
+     if (playbackContext == nullptr)

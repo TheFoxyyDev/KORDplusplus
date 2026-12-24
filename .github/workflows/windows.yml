@@ -1,0 +1,62 @@
+# Builds KORD for Windows 11 (64-bit) on GitHub's Windows machines, on every push and on demand.
+# The result (KORD-Windows.zip) is under the run's "Artifacts" on the Actions tab.
+name: Windows build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Get Tracktion Engine 3.2.0 (with JUCE) and apply KORD's patches
+        shell: bash
+        run: |
+          git clone --depth 1 --branch v3.2.0 https://github.com/Tracktion/tracktion_engine.git external/tracktion_engine
+          cd external/tracktion_engine
+          git config submodule.modules/juce.url https://github.com/juce-framework/JUCE.git
+          git submodule update --init modules/juce
+          for p in ../../scripts/patches/*.patch; do git apply "$p"; echo "Applied $p"; done
+
+      - name: Configure
+        run: cmake -S . -B build -A x64 -DKORD_LOCAL_TOOLS=OFF
+
+      - name: Build
+        run: cmake --build build --config Release --target Mixchive --parallel
+
+      - name: Run KORD's tests
+        shell: pwsh
+        run: |
+          $log = "$PWD\kord-tests.log"
+          $p = Start-Process -FilePath build\Mixchive_artefacts\Release\KORD.exe -ArgumentList "--run-tests","--test-log","`"$log`"" -Wait -PassThru
+          if (Test-Path $log) { Get-Content $log }
+          Write-Host "KORD exited with $($p.ExitCode)"
+          exit $p.ExitCode
+
+      - name: Keep the test log
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: KORD-test-log
+          path: kord-tests.log
+          if-no-files-found: ignore
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "package\KORD"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item build\Mixchive_artefacts\Release\KORD.exe $out
+          Copy-Item build\Mixchive_artefacts\Release\MixchiveScanner.exe $out
+          Copy-Item -Recurse build\Mixchive_artefacts\Release\Resources $out
+          Copy-Item LICENSE "$out\LICENSE.txt"
+          Copy-Item scripts\windows-readme.txt "$out\READ ME.txt"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: KORD-Windows
+          path: package

@@ -1,0 +1,34 @@
+diff --git a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
+index d163132..ad81b9d 100644
+--- a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
+@@ -1278,6 +1278,10 @@ std::unique_ptr<tracktion::graph::Node> createPluginNodeForList (PluginList& lis
+         if (! params.forRendering && p->isFrozen())
+             continue;
+ 
++        // MIXCHIVE PATCH: master plugins marked post-fader run after the master volume (see below).
++        if (p->state.getProperty ("mixchivePostFader"))
++            continue;
++
+         if (auto meterPlugin = dynamic_cast<LevelMeterPlugin*> (p))
+         {
+             node = makeNode<LevelMeasurerProcessingNode> (std::move (node), *meterPlugin);
+@@ -1779,6 +1783,18 @@ std::unique_ptr<tracktion::graph::Node> createMasterPluginsNode (Edit& edit,
+     if (auto masterVolPlugin = edit.getMasterVolumePlugin())
+         node = createNodeForPlugin (*masterVolPlugin, nullptr, std::move (node), params);
+ 
++    // MIXCHIVE PATCH: the clip guard / safety limiter and the master meter see what you hear (after the fader).
++    for (auto p : edit.getMasterPluginList())
++    {
++        if (! p->state.getProperty ("mixchivePostFader"))
++            continue;
++
++        if (auto meterPlugin = dynamic_cast<LevelMeterPlugin*> (p))
++            node = makeNode<LevelMeasurerProcessingNode> (std::move (node), *meterPlugin);
++        else
++            node = createNodeForPlugin (*p, nullptr, std::move (node), params);
++    }
++
+     return node;
+ }
+ 

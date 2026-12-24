@@ -1,0 +1,10 @@
+build/
+# Third-party code is fetched by scripts/build.sh (our engine changes live in scripts/patches/)
+external/*
+# ...except the rhyme dictionary, which isn't fetched
+!external/cmudict/
+._*
+.DS_Store
+*.autosave
+# generated previews
+import-stems-preview.png
