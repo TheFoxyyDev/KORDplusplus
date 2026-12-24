@@ -3,7 +3,7 @@
 # KORD
 
 A DAW made for recording and mixing vocals: loop-record takes and comp them, doubles and
-harmonies, lyrics with rhymes, a booth remote on your phone, stem import, and a mix you can
+harmonies, 23 built-in plugins, ten special vocal effects, lyrics with rhymes, a booth remote on your phone, stem import, and a mix you can
 travel back in time through.
 
 **KORD is in early testing.** Expect rough edges, and tell the person who sent you this link what breaks.
@@ -32,7 +32,7 @@ Go to **[Releases](../../releases/latest)** and download the file for your compu
 
 ## Plugins
 
-KORD uses your VST3 plugins (and Audio Units on Mac). Plugins aren't included.
+KORD comes with 23 plugins of its own, and also uses your VST3 plugins (and Audio Units on Mac).
 
 ## Built with
 
