@@ -1,3 +1,4 @@
+#include "FitWindow.h"
 #include "TimeMachine.h"
 #include "VersionHistory.h"
 #include "Theme.h"
@@ -978,17 +979,16 @@ namespace mixchive
             te::TimeRange lowEndRange;
         };
 
-        struct TimeMachineWindow : public DocumentWindow
+        struct TimeMachineWindow : public FittedWindow
         {
             explicit TimeMachineWindow (AppContext& ctx)
-                : DocumentWindow ("Mix Time Machine", theme::bg, DocumentWindow::closeButton | DocumentWindow::minimiseButton)
+                : FittedWindow ("Mix Time Machine", theme::bg, DocumentWindow::closeButton | DocumentWindow::minimiseButton)
             {
                 setUsingNativeTitleBar (true);
                 content = new TimeMachineComponent (ctx);
                 setContentOwned (content, true);
                 setResizable (true, false);
-                setResizeLimits (1000, 820, 4000, 2400);
-                centreWithSize (getWidth(), getHeight());
+                fitToScreen ({ getWidth(), getHeight() }, { 1000, 820 }, { 1000, 820 }, { 4000, 2400 });
                 setVisible (true);
             }
             void closeButtonPressed() override;

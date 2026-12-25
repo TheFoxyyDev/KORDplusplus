@@ -7,7 +7,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
     set(CMAKE_OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}" CACHE STRING "" FORCE)
 endif()
 
-project(Mixchive VERSION 0.2.0 LANGUAGES C CXX)
+project(Mixchive VERSION 0.2.1 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJC OBJCXX)
     set(KORD_HOST_AU TRUE)    # Audio Units exist only on macOS

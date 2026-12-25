@@ -1,3 +1,4 @@
+#include "FitWindow.h"
 #include "Booth.h"
 #include "MasterGuard.h"
 #include "QrCode.h"
@@ -599,14 +600,14 @@ for(const id of ['level','voice']){const s=$(id);let t=0;
 
     void showBoothRemote (AppContext& ctx, std::unique_ptr<DocumentWindow>& holder)
     {
-        struct Window : public DocumentWindow
+        struct Window : public FittedWindow
         {
-            explicit Window (AppContext& c) : DocumentWindow ("Booth remote", theme::bg, DocumentWindow::closeButton)
+            explicit Window (AppContext& c) : FittedWindow ("Booth remote", theme::bg, DocumentWindow::closeButton)
             {
                 setUsingNativeTitleBar (true);
                 setContentOwned (new BoothPanel (c), true);
                 setResizable (false, false);
-                centreWithSize (460, 640);
+                fitToScreen ({ 460, 640 }, { 460, 640 });
             }
             void closeButtonPressed() override { setVisible (false); }   // the remote keeps running
         };

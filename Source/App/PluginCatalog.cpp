@@ -8,22 +8,6 @@ namespace mixchive
 
     namespace
     {
-        void findVst3Bundles (const File& dir, int depth, Array<File>& out)
-        {
-            if (depth > 4)
-                return;
-
-            for (const auto& entry : RangedDirectoryIterator (dir, false, "*", File::findDirectories))
-            {
-                auto f = entry.getFile();
-
-                if (f.hasFileExtension ("vst3"))
-                    out.add (f);
-                else
-                    findVst3Bundles (f, depth + 1, out);
-            }
-        }
-
         String plistValue (const File& plist, const String& key)
         {
             // Info.plists are XML for nearly every plugin. Binary ones fall back to mtime only.
@@ -38,6 +22,33 @@ namespace mixchive
             return rest.fromFirstOccurrenceOf ("<string>", false, false)
                        .upToFirstOccurrenceOf ("</string>", false, false).trim();
         }
+    }
+
+    // A VST3 is a folder on macOS. On Windows it's a folder or, just as often (Waves, Slate, UAD...), a single file.
+    static void findVst3 (const File& dir, bool singleFilesToo, int depth, Array<File>& out)
+    {
+        if (depth > 6)
+            return;
+
+        for (const auto& entry : RangedDirectoryIterator (dir, false, "*", File::findFilesAndDirectories))
+        {
+            auto f = entry.getFile();
+
+            if (f.hasFileExtension ("vst3"))
+            {
+                if (entry.isDirectory() || (singleFilesToo && ! f.getFileName().startsWithChar ('.')))
+                    out.add (f);
+            }
+            else if (entry.isDirectory())
+                findVst3 (f, singleFilesToo, depth + 1, out);
+        }
+    }
+
+    Array<File> PluginCatalog::findVst3Files (const File& folder, bool singleFilesToo)
+    {
+        Array<File> found;
+        findVst3 (folder, singleFilesToo, 0, found);
+        return found;
     }
 
     //==========================================================================
@@ -195,10 +206,7 @@ namespace mixchive
 
         for (auto& folder : paths::vst3Folders())
         {
-            Array<File> bundles;
-            findVst3Bundles (File (folder), 0, bundles);
-
-            for (auto& b : bundles)
+            for (auto& b : findVst3Files (File (folder)))
                 consider ("VST3", b.getFullPathName(), fingerprintFor ("VST3", b.getFullPathName()));
         }
 

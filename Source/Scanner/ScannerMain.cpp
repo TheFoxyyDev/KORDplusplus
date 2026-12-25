@@ -12,6 +12,16 @@
 #include <juce_events/juce_events.h>
 #include "Shared/PluginNaming.h"
 
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #ifndef WIN32_LEAN_AND_MEAN
+  #define WIN32_LEAN_AND_MEAN
+ #endif
+ #include <windows.h>
+#endif
+
 using namespace juce;
 namespace naming = mixchive::naming;
 
@@ -418,6 +428,10 @@ public:
 
     void initialise (const String&) override
     {
+       #if JUCE_WINDOWS
+        // A plugin with a missing part fails at once, instead of waiting behind a Windows error box.
+        SetErrorMode (SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+       #endif
         MessageManager::callAsync ([this]
         {
             auto args = getCommandLineParameterArray();

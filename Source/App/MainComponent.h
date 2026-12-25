@@ -208,6 +208,7 @@ namespace mixchive
 
         // Sections placed in the playlist bar (between S M L and Perception) instead of the toolbar.
         juce::StringArray dockedSections;
+        juce::StringArray autoDocked;      // there only because the window is too narrow (never saved)
         juce::Rectangle<int> dockDrop;     // the free part of the playlist bar, in this component
         bool overDock = false;             // a dragged section is over it
         juce::String lastLeftOut;          // sections that didn't fit (said once)

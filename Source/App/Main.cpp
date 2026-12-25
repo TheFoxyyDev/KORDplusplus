@@ -4,6 +4,7 @@
 #include "LyricsPanel.h"
 #include "Rhymes.h"
 #include "QrCode.h"
+#include "FitWindow.h"
 #include "Splash.h"
 #include "KordLogo.h"
 #include "../Kord/KordPlugin.h"
@@ -507,17 +508,16 @@ public:
     }
 
 private:
-    struct MainWindow final : public DocumentWindow
+    struct MainWindow final : public mixchive::FittedWindow
     {
         MainWindow (te::Engine& e, mixchive::PluginCatalog& c, bool show = true)
-            : DocumentWindow ("KORD", mixchive::theme::bg, DocumentWindow::allButtons)
+            : FittedWindow ("KORD", mixchive::theme::bg, DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
             content = new mixchive::MainComponent (e, c);
             setContentOwned (content, true);
             setResizable (true, false);
-            setResizeLimits (980, 640, 10000, 10000);
-            centreWithSize (getWidth(), getHeight());
+            fitToScreen ({ 1500, 920 }, { 1500, 720 }, { 980, 640 });   // 1500 wide: the whole toolbar shows
             setVisible (show);
         }
 

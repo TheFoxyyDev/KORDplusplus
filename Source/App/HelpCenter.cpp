@@ -1,3 +1,4 @@
+#include "FitWindow.h"
 #include "HelpCenter.h"
 #include "Theme.h"
 #include "KordLogo.h"
@@ -481,16 +482,16 @@ namespace mixchive::help
             }
         };
 
-        class GuideWindow : public DocumentWindow
+        class GuideWindow : public FittedWindow
         {
         public:
-            GuideWindow (int tab, std::function<void()> tour)
-                : DocumentWindow ("KORD Guide", theme::bg, DocumentWindow::closeButton, true)
+            GuideWindow (int tab, std::function<void()> tour, const Component* around)
+                : FittedWindow ("KORD Guide", theme::bg, DocumentWindow::closeButton, true)
             {
                 setUsingNativeTitleBar (true);
                 setContentOwned (new GuideContent (tab, std::move (tour)), true);
                 setResizable (true, false);
-                setResizeLimits (760, 480, 1800, 1400);
+                fitToScreen ({ getWidth(), getHeight() }, { 900, 600 }, { 760, 480 }, { 1800, 1400 }, around);
             }
             void closeButtonPressed() override  { setVisible (false); }
         };
@@ -515,9 +516,7 @@ namespace mixchive::help
             if (holder != nullptr) holder->setVisible (false);
             if (startTour) startTour();
         };
-        holder = std::make_unique<GuideWindow> (tab, tourThenClose);
-        if (centreAround != nullptr)
-            holder->centreAroundComponent (centreAround, holder->getWidth(), holder->getHeight());
+        holder = std::make_unique<GuideWindow> (tab, tourThenClose, centreAround);
         holder->setVisible (true);
         holder->toFront (true);
     }

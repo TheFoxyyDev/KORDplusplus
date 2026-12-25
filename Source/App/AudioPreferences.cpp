@@ -1189,13 +1189,12 @@ namespace mixchive
 
     //==========================================================================
     AudioPreferencesWindow::AudioPreferencesWindow (AppContext& c, PropertiesFile& s, std::function<void()> close)
-        : DocumentWindow ("Audio Preferences", theme::bg, DocumentWindow::closeButton), onClose (std::move (close))
+        : FittedWindow ("Audio Preferences", theme::bg, DocumentWindow::closeButton), onClose (std::move (close))
     {
         prefs = new AudioPreferences (c, s);
         setUsingNativeTitleBar (true);
         setContentOwned (prefs, true);
         setResizable (true, false);
-        setResizeLimits (760, 480, 1400, 1400);
-        centreWithSize (getWidth(), getHeight());
+        fitToScreen ({ getWidth(), getHeight() }, { 760, 480 }, { 760, 480 }, { 1400, 1400 });
     }
 }

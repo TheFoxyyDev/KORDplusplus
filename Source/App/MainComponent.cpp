@@ -2541,10 +2541,29 @@ namespace mixchive
         constexpr int transportW = 4 * 41 + 18 + 4 + 40 + 8 + 82 + 10, counterW = 330;
 
         auto shown = [this] (const String& id) { return ! hiddenSections.contains (id); };
+
+        // Not everything fits (a laptop screen): the meters move to the playlist bar until there's room again,
+        // so Save, Bounce, Plugins and the rest never fall off the end.
+        autoDocked.clear();
+        {
+            std::map<String, int> least { { "views", viewTabs.isEmpty() ? 0 : viewTabs.size() * 58 + 8 }, { "transport", transportW }, { "metronome", 50 },
+                                          { "counter", counterW }, { "meters", 100 }, { "vocal", 96 }, { "session", 214 },
+                                          { "tools", toolTabs.isEmpty() ? 0 : toolTabs.size() * 34 + 8 } };
+            auto needed = -5;
+            for (auto& [id, w] : least)
+                if (shown (id) && ! dockedSections.contains (id)) needed += w + 5;
+            for (auto* id : { "meters", "vocal" })
+                if (needed > row.getWidth() && shown (id) && ! dockedSections.contains (id))
+                {
+                    autoDocked.add (id);
+                    needed -= least[id] + 5;
+                }
+        }
+        auto isDocked = [this] (const String& id) { return dockedSections.contains (id) || autoDocked.contains (id); };
         auto bar_ = sectionOrder.indexOf ("|");
         StringArray left, right;
         for (int i = 0; i < sectionOrder.size(); ++i)
-            if (sectionOrder[i] != "|" && shown (sectionOrder[i]) && ! dockedSections.contains (sectionOrder[i]))
+            if (sectionOrder[i] != "|" && shown (sectionOrder[i]) && ! isDocked (sectionOrder[i]))
                 (i < bar_ ? left : right).add (sectionOrder[i]);
 
         // A narrow window: meters, tabs and gaps give up width first, so no button falls off the end.
@@ -2761,7 +2780,7 @@ namespace mixchive
             };
             StringArray docked;
             for (auto& id : sectionOrder)
-                if (dockedSections.contains (id) && shown (id)) docked.add (id);
+                if (isDocked (id) && shown (id)) docked.add (id);
 
             auto* ev = dynamic_cast<EditView*> (page.get());
             dockDrop = {};
@@ -2875,7 +2894,8 @@ namespace mixchive
     {
         PopupMenu m;
         m.addSectionHeader (sectionCaption (id));
-        m.addItem (1, "Back to the toolbar");
+        auto noRoom = autoDocked.contains (id);
+        m.addItem (1, noRoom ? "Back to the toolbar (widen the window first)" : "Back to the toolbar", ! noRoom);
         m.addItem (2, "Hide it");
         m.showMenuAsync (PopupMenu::Options().withMousePosition(), [this, id] (int r)
         {
@@ -2940,6 +2960,13 @@ namespace mixchive
         {
             MainComponent mc (engine, catalog);
             mc.startScreen.reset();
+            // KORD_PREVIEW_NEWUSER=1: the toolbar as a new user gets it.
+            if (SystemStats::getEnvironmentVariable ("KORD_PREVIEW_NEWUSER", {}).isNotEmpty())
+            {
+                mc.sectionPos.clear();
+                mc.hiddenSections.clear();
+                mc.sectionOrder = StringArray { "views", "transport", "metronome", "counter", "meters", "vocal", "|", "session", "tools" };
+            }
             mc.dockedSections = docked;
             mc.showPage (editPage);
             mc.setSize (width, 640);

@@ -1,3 +1,4 @@
+#include "FitWindow.h"
 #include "PsychoacousticZoom.h"
 #include "MasterGuard.h"
 #include "Psychoacoustics.h"
@@ -506,30 +507,28 @@ namespace mixchive
         };
 
         //======================================================================
-        struct ZoomWindow : public DocumentWindow
+        struct ZoomWindow : public FittedWindow
         {
             explicit ZoomWindow (AppContext& ctx)
-                : DocumentWindow ("Psychoacoustic Zoom: Master (" + ctx.session.getEdit().getName() + ")", theme::bg,
+                : FittedWindow ("Psychoacoustic Zoom: Master (" + ctx.session.getEdit().getName() + ")", theme::bg,
                                   DocumentWindow::closeButton | DocumentWindow::minimiseButton),
                   isMaster (true)
             {
                 setUsingNativeTitleBar (true);
                 setContentOwned (new ZoomComponent (ctx), true);
                 setResizable (true, false);
-                setResizeLimits (760, 520, 5000, 3000);
-                centreWithSize (getWidth(), getHeight());
+                fitToScreen ({ getWidth(), getHeight() }, { 1000, 640 }, { 760, 520 }, { 5000, 3000 });
                 setVisible (true);
             }
 
             ZoomWindow (AppContext& ctx, te::WaveAudioClip& clip)
-                : DocumentWindow ("Psychoacoustic Zoom: " + clip.getName(), theme::bg, DocumentWindow::closeButton | DocumentWindow::minimiseButton),
+                : FittedWindow ("Psychoacoustic Zoom: " + clip.getName(), theme::bg, DocumentWindow::closeButton | DocumentWindow::minimiseButton),
                   clipID (clip.itemID)
             {
                 setUsingNativeTitleBar (true);
                 setContentOwned (new ZoomComponent (ctx, clip), true);
                 setResizable (true, false);
-                setResizeLimits (760, 520, 5000, 3000);
-                centreWithSize (getWidth(), getHeight());
+                fitToScreen ({ getWidth(), getHeight() }, { 1000, 640 }, { 760, 520 }, { 5000, 3000 });
                 setVisible (true);
             }
 

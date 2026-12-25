@@ -5,6 +5,7 @@
 // waveform, checkup result, role menu, chain chip), option cards with switches, and a glowing
 // Import button. Everything is drawn from the theme's colours, so it follows the active theme.
 
+#include "FitWindow.h"
 #include "StemImport.h"
 #include "Views.h"
 #include "Theme.h"
@@ -1106,15 +1107,14 @@ namespace mixchive
 
     void showStemImport (AppContext& ctx, std::unique_ptr<DocumentWindow>& holder)
     {
-        struct Window : public DocumentWindow
+        struct Window : public FittedWindow
         {
-            explicit Window (AppContext& c) : DocumentWindow ("Import stems", theme::bg, DocumentWindow::closeButton)
+            explicit Window (AppContext& c) : FittedWindow ("Import stems", theme::bg, DocumentWindow::closeButton)
             {
                 setUsingNativeTitleBar (true);
                 setContentOwned (new StemImportPanel (c), true);
                 setResizable (true, false);
-                setResizeLimits (980, 700, 1900, 1400);
-                centreWithSize (1120, 800);
+                fitToScreen ({ 1120, 800 }, { 1120, 760 }, { 980, 700 }, { 1900, 1400 });
             }
             void closeButtonPressed() override { setVisible (false); }
         };

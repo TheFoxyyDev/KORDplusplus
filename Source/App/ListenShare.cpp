@@ -1,3 +1,4 @@
+#include "FitWindow.h"
 #include "ListenShare.h"
 #include "Views.h"
 #include "Theme.h"
@@ -786,15 +787,14 @@ load();setInterval(load,5000);draw();
 
     void showListenShare (AppContext& ctx, std::unique_ptr<DocumentWindow>& holder)
     {
-        struct Window : public DocumentWindow
+        struct Window : public FittedWindow
         {
-            explicit Window (AppContext& c) : DocumentWindow ("Share a listen link", theme::bg, DocumentWindow::closeButton)
+            explicit Window (AppContext& c) : FittedWindow ("Share a listen link", theme::bg, DocumentWindow::closeButton)
             {
                 setUsingNativeTitleBar (true);
                 setContentOwned (new ListenSharePanel (c), true);
                 setResizable (true, false);
-                setResizeLimits (520, 520, 1200, 1400);
-                centreWithSize (620, 640);
+                fitToScreen ({ 620, 640 }, { 620, 600 }, { 520, 520 }, { 1200, 1400 });
             }
             void closeButtonPressed() override { setVisible (false); }
         };

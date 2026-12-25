@@ -1,3 +1,4 @@
+#include "FitWindow.h"
 #include "SpecialTools.h"
 #include "AudioHelpers.h"
 
@@ -1015,14 +1016,14 @@ namespace mixchive
             ThreadPool pool { 1 };
         };
 
-        struct Window final : public DocumentWindow
+        struct Window final : public FittedWindow
         {
-            Window (AppContext& c, SpecialTool t) : DocumentWindow (toolFor (t).name, theme::bg, DocumentWindow::closeButton), tool (t)
+            Window (AppContext& c, SpecialTool t) : FittedWindow (toolFor (t).name, theme::bg, DocumentWindow::closeButton), tool (t)
             {
                 setUsingNativeTitleBar (true);
                 setContentOwned (new Panel (c, t), true);
                 setResizable (false, false);
-                centreWithSize (getWidth(), getHeight());
+                fitToScreen ({ getWidth(), getHeight() }, { getWidth(), getHeight() });
             }
             void closeButtonPressed() override   { MessageManager::callAsync ([t = tool] { all().erase (t); }); }
             static std::map<SpecialTool, std::unique_ptr<Window>>& all()

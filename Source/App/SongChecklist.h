@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FitWindow.h"
 #include "Views.h"
 #include "Theme.h"
 
@@ -146,14 +147,14 @@ namespace mixchive
 
     inline void showSongChecklist (AppContext& ctx, std::unique_ptr<juce::DocumentWindow>& holder)
     {
-        struct Window : public juce::DocumentWindow
+        struct Window : public FittedWindow
         {
-            explicit Window (AppContext& c) : DocumentWindow ("Song checklist", theme::bg, DocumentWindow::closeButton)
+            explicit Window (AppContext& c) : FittedWindow ("Song checklist", theme::bg, DocumentWindow::closeButton)
             {
                 setUsingNativeTitleBar (true);
                 setContentOwned (new SongChecklistPanel (c), true);
                 setResizable (true, false);
-                centreWithSize (380, 460);
+                fitToScreen ({ 380, 460 }, { 380, 460 });
             }
             void closeButtonPressed() override { setVisible (false); }
         };

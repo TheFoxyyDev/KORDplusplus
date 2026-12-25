@@ -4,6 +4,7 @@
 // Variation and Volume. Edits are rendered offline (PitchEngine) into a new file that
 // the clip then plays; the original recording is never changed.
 
+#include "FitWindow.h"
 #include "PitchEditor.h"
 #include "PitchEngine.h"
 
@@ -913,17 +914,16 @@ namespace mixchive
         };
 
         //======================================================================
-        struct PitchWindow : public DocumentWindow
+        struct PitchWindow : public FittedWindow
         {
             PitchWindow (AppContext& ctx, te::Clip& clip)
-                : DocumentWindow ("Pitch: " + clip.getName(), theme::bg, DocumentWindow::closeButton | DocumentWindow::minimiseButton),
+                : FittedWindow ("Pitch: " + clip.getName(), theme::bg, DocumentWindow::closeButton | DocumentWindow::minimiseButton),
                   clipID (clip.itemID)
             {
                 setUsingNativeTitleBar (true);
                 setContentOwned (new PitchEditorComponent (ctx, clip), true);
                 setResizable (true, false);
-                setResizeLimits (900, 420, 4000, 2400);
-                centreWithSize (getWidth(), getHeight());
+                fitToScreen ({ getWidth(), getHeight() }, { 1100, 600 }, { 900, 420 }, { 4000, 2400 });
                 setVisible (true);
             }
 

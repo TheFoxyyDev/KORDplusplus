@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FitWindow.h"
 #include "Views.h"
 
 // Audio Preferences: a Mac-style settings window (sidebar + grouped rows) with everything that
@@ -34,7 +35,7 @@ namespace mixchive
         static constexpr int sidebarWidth = 200;
     };
 
-    class AudioPreferencesWindow : public juce::DocumentWindow
+    class AudioPreferencesWindow : public FittedWindow
     {
     public:
         AudioPreferencesWindow (AppContext&, juce::PropertiesFile&, std::function<void()> onClose);

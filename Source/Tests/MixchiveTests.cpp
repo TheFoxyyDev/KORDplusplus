@@ -10,6 +10,7 @@
 // They never touch your real plugin catalog or sessions: everything goes to a temp folder.
 
 #include "App/SessionController.h"
+#include "App/FitWindow.h"
 #include "Shared/PluginNaming.h"
 #include "App/GainStage.h"
 #include "App/PitchEngine.h"
@@ -64,6 +65,51 @@ namespace mixchive
 
         void runTest() override
         {
+            beginTest ("VST3s are found as folders and, on Windows, as single files (Slate, UAD, WaveShells)");
+            {
+                auto d = testDir().getChildFile ("Vst3Find"); d.deleteRecursively();
+                expect (d.getChildFile ("SSL/Folder.vst3/Contents/x86_64-win").createDirectory().wasOk());
+                d.getChildFile ("SSL/Folder.vst3/Contents/x86_64-win/Folder.vst3").create();   // inside a bundle: not a second plugin
+                for (auto* f : { "Fresh Air.vst3", "Slate Digital/Virtual Mix Rack.VST3", "WaveShell1-VST3 16.1_x64.vst3", "Slate Digital/readme.txt", "._Junk.vst3" })
+                    d.getChildFile (f).create();
+                auto names = [] (const Array<File>& a) { StringArray n; for (auto& f : a) n.add (f.getFileName()); n.sort (true); return n.joinIntoString ("|"); };
+                expectEquals (names (PluginCatalog::findVst3Files (d, true)), String ("Folder.vst3|Fresh Air.vst3|Virtual Mix Rack.VST3|WaveShell1-VST3 16.1_x64.vst3"));
+                expectEquals (names (PluginCatalog::findVst3Files (d, false)), String ("Folder.vst3"));
+               #if JUCE_WINDOWS
+                expectEquals (PluginCatalog::findVst3Files (d).size(), 4);
+               #endif
+                expect (PluginCatalog::findVst3Files (d.getChildFile ("not there")).isEmpty());
+            }
+
+            beginTest ("Windows fit on small laptops, with their title bar on the screen");
+            {
+                struct Case { int w, h; };
+                for (auto c : { Case { 1366, 728 }, { 1093, 574 }, { 911, 472 }, { 1280, 680 }, { 1536, 824 }, { 1920, 1040 }, { 1440, 875 }, { 1024, 728 }, { 3840, 2120 } })
+                    for (auto size : { std::pair<Point<int>, Point<int>> { { 1500, 920 }, { 1500, 720 } }, { { 1200, 940 }, { 1000, 820 } }, { { 460, 640 }, { 460, 640 } } })
+                    {
+                        Rectangle<int> area (0, 0, c.w, c.h);
+                        auto f = WindowFit::find (area, 40, size.first, size.second);
+                        auto onScreen = f.bounds.toFloat() * f.scale;
+                        auto what = String (c.w) + "x" + String (c.h) + " wants " + size.first.toString() + ": scale " + String (f.scale, 2) + ", " + onScreen.toString();
+                        expect (onScreen.getX() >= -1 && onScreen.getY() >= 39 && onScreen.getRight() <= (float) c.w + 1 && onScreen.getBottom() <= (float) c.h + 1, what);
+                        if (f.scale > 0.5f) expect (f.bounds.getWidth() >= size.second.x - 2 && f.bounds.getHeight() >= size.second.y - 2, what + ": room for everything");
+                    }
+                expectEquals (WindowFit::find ({ 0, 0, 1920, 1040 }, 40, { 1500, 920 }, { 1500, 720 }).scale, 1.0f, "a normal screen: nothing shrinks");
+
+                // A real window on this computer's screen
+                if (auto* d = Desktop::getInstance().getDisplays().getPrimaryDisplay())
+                {
+                    FittedWindow w ("KORD test", Colours::black, DocumentWindow::allButtons);
+                    w.setUsingNativeTitleBar (true);
+                    w.setResizable (true, false);
+                    w.fitToScreen ({ 1500, 920 }, { 1500, 720 }, { 980, 640 });
+                    auto r = w.getScreenBounds().toFloat() * w.getDesktopScaleFactor();
+                    logMessage ("screen " + d->userArea.toString() + "  window " + r.toString() + "  scale " + String (w.getDesktopScaleFactor(), 2));
+                    expect (d->userArea.toFloat().expanded (2).contains (r), "a real window is on the screen");
+                    expect (r.getY() >= (float) d->userArea.getY() + 20, "with room for its title bar");
+                }
+            }
+
             beginTest ("WaveShell version from file name");
             expectEquals (naming::waveShellVersion ("/Library/Audio/Plug-Ins/VST3/WaveShell1-VST3 16.1.vst3"), String ("16.1"));
             expectEquals (naming::waveShellVersion ("/Library/Audio/Plug-Ins/VST3/WaveShell1-VST3 14.12.vst3"), String ("14.12"));

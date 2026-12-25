@@ -81,6 +81,14 @@ namespace mixchive
         const juce::XmlElement* getTestResult (const juce::String& uid) const;
         void clearTestResults();
 
+        // Every VST3 in a folder and the folders inside it. singleFilesToo: also the ones that are one file (Windows).
+       #if JUCE_MAC
+        static constexpr bool vst3CanBeOneFile = false;
+       #else
+        static constexpr bool vst3CanBeOneFile = true;
+       #endif
+        static juce::Array<juce::File> findVst3Files (const juce::File& folder, bool singleFilesToo = vst3CanBeOneFile);
+
         static juce::String fingerprintFor (const juce::String& format, const juce::String& id, const juce::String& auVersion = {});
 
     private:
