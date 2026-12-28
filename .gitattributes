@@ -1,0 +1,2 @@
+scripts/patches/juce-quicktime-m4a.patch -text
+scripts/patches/juce-extra-formats.patch -text

@@ -76,6 +76,7 @@ namespace mixchive::help
                     { "Cmd+1 / Cmd+2 / Cmd+=", "Edit / Mix / switch" },
                     { "X", "Mixer under the playlist" },
                     { "Cmd+B", "Bounce the mix" },
+                    { "Cmd+Shift+B", "Capture (a vertical video of KORD playing your song)" },
                     { "Cmd+S / Cmd+Shift+S / Cmd+O", "Save / save as / open" },
                     { "Cmd+Option+T", "New track" },
                     { "Cmd+,", "Audio preferences" },
@@ -93,6 +94,7 @@ namespace mixchive::help
             static const std::vector<Area> areas {
                 { "Recording", 0xffff6b6b, {
                     { "Hear yourself", "Your mic through the track's plugins while it's armed", "I button on a track (right-click for Auto / Always / Off)" },
+                    { "REC track", "Remove it when you don't record; add it back any time", "Right-click REC, and + Track" },
                     { "Loop takes", "Loop a line and every pass lands on its own take lane", "Loop on (L), arm REC, record" },
                     { "Take lanes", "Newest take plays, the rest are muted; M, S and Use per lane", "Under the REC track after a loop recording" },
                     { "Take shootout", "Each pass plays the next take; press K on the one you want", "Take lane menu (the arrow on a lane)" },
@@ -121,12 +123,16 @@ namespace mixchive::help
                 } },
                 { "Mixing", 0xffb98cff, {
                     { "KORD plugins", "KORD's own EQ and more, made to match KORD", "Plugin browser, maker KORD" },
+                    { "Order of the sends", "Delay into reverb or reverb into delay: drag one send above the other", "Sends on a mixer strip (right-click for side by side)" },
+                    { "BYP", "Every plugin on a channel off, and back on the way it was", "Top right of a strip on the Mix tab" },
+                    { "Bounce", "Your own file name, and WAV, MP3 and M4A in one go", "Cmd+B" },
                     { "Chains", "Your vocal chain on any track in one go", "Right-click a mixer strip" },
                     { "Automation presets", "Wobble, ramps, gates, pumps... at any length", "Automate button in the playlist bar" },
                     { "Automate last tweaked", "A lane for the knob you just touched", "Cmd+Shift+A" },
                     { "VOCAL meter", "Says if the lead vocal is buried, sitting well or too loud", "Toolbar" },
                     { "Clip guard", "A safety limiter on the master with a warning when it clips", "Master tab" },
                     { "Reference A/B", "Switch between your mix and a reference song", "Master tab" },
+                    { "Capture", "A vertical video of KORD playing your song, for Instagram, TikTok and Shorts. Crop leaves out the tracks you don't want to show. On a Mac it can film you with the laptop's camera too", "Capture in the playlist bar" },
                 } },
                 { "Song and writing", 0xff5ee68a, {
                     { "Lyrics", "Pin lines to the song; the current line shows big", "Cmd+L" },
@@ -545,8 +551,40 @@ namespace mixchive::help
 
     void TourOverlay::resized()
     {
-        if (hole.isEmpty()) go (index);
-        else layoutCard();
+        if (steps.empty() || getLocalBounds().isEmpty()) return;
+        // Everything moved: put the highlight where its part is now, at once.
+        stopTimer();
+        holeFrom = holeTo = hole = targetOf (steps[(size_t) index]);
+        back.setEnabled (index > 0);
+        layoutCard();
+        repaint();
+    }
+
+    Rectangle<float> TourOverlay::targetOf (const TourStep& step) const
+    {
+        auto area = step.target ? step.target() : Rectangle<int>();
+        if (area.isEmpty())
+            return getLocalBounds().toFloat().withSizeKeepingCentre (0.0f, 0.0f);   // no part to show: just the card
+        return area.toFloat().expanded (8.0f).getIntersection (getLocalBounds().toFloat().reduced (3.0f));
+    }
+
+    StringArray TourOverlay::problems (size_t expectedSteps)
+    {
+        StringArray list;
+        if (expectedSteps != 0 && steps.size() != expectedSteps)
+            list.add (String ((int) steps.size()) + " steps instead of " + String ((int) expectedSteps));
+        for (int i = 0; i < (int) steps.size(); ++i)
+        {
+            jumpTo (i);
+            auto& step = steps[(size_t) i];
+            if (! getLocalBounds().contains (card)) list.add (step.title + ": the card is outside the window");
+            if (! step.target) continue;
+            if (step.target().getWidth() < 40 || step.target().getHeight() < 18) list.add (step.title + ": nothing highlighted");
+            if (! getLocalBounds().contains (step.target())) list.add (step.title + ": the highlight is outside the window");
+            if (hole.getHeight() > 90.0f && i + 2 < (int) steps.size()) list.add (step.title + ": the highlight is too big");
+            if (hole.intersects (card.toFloat())) list.add (step.title + ": the card covers what it explains");
+        }
+        return list;
     }
 
     void TourOverlay::go (int i)
@@ -555,9 +593,7 @@ namespace mixchive::help
         index = jlimit (0, (int) steps.size() - 1, i);
         auto& step = steps[(size_t) index];
         if (step.before) step.before();
-        auto target = step.target ? step.target().toFloat().expanded (8.0f) : Rectangle<float>();
-        if (target.isEmpty())
-            target = getLocalBounds().toFloat().withSizeKeepingCentre (0.0f, 0.0f);
+        auto target = targetOf (step);
         holeFrom = hole.isEmpty() ? target : hole;
         holeTo = target;
         animStart = Time::getMillisecondCounterHiRes();

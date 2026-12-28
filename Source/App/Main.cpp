@@ -17,6 +17,7 @@
 #include "FakeAudioDevice.h"
 #include "AudioPrefs.h"
 #include "HangWatch.h"
+#include "MediaWindows.h"
 
 namespace mixchive { int runMixchiveTests (te::Engine&); int runLevelCheck (te::Engine&, PluginCatalog&, const juce::File&); }
 
@@ -395,9 +396,12 @@ public:
         // CoreAudio list goes through a filter that hides Bluetooth microphones. With AirPods connected,
         // macOS makes their mic the default input; opening it next to the output switched the AirPods
         // into 16 kHz headset mode while running and crashed KORD at launch.
+        mixchive::installMediaFormats();   // Windows: .m4a
         engine = std::make_unique<te::Engine> (fakeDevice ? "Mixchive Diagnostics" : "Mixchive",
                                                std::make_unique<mixchive::MixchiveUIBehaviour>(),
                                                std::make_unique<mixchive::MixchiveEngineBehaviour> (catalog, false, false));
+        if (std::unique_ptr<juce::AudioFormat> media { mixchive::createMediaFormat() })
+            engine->getAudioFileFormatManager().addFormat ([] { return mixchive::createMediaFormat(); }, false, false);
         auto& devices = engine->getDeviceManager();
         if (fakeDevice)
         {

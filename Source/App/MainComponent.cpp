@@ -1,3 +1,4 @@
+#include "Reel.h"
 #include "SpecialTools.h"
 #include "AudioHelpers.h"
 #include "SongChecklist.h"
@@ -606,6 +607,7 @@ namespace mixchive
         removePluginWindowKeys();
         closeAllPsychoacousticZooms();
         closeSpecialTools();
+        closeReel();
         closeTimeMachine();
         BoothRemote::get().attach (nullptr);
         ListenServer::get().attach (nullptr);
@@ -1485,6 +1487,7 @@ namespace mixchive
         if (key == KeyPress::returnKey)                                  { transport.setPosition (te::TimePosition()); return true; }
         if (key == KeyPress ('l', 0, 'l'))                               { transport.looping = ! transport.looping.get(); return true; }
         if (key == KeyPress ('b', ModifierKeys::commandModifier, 0))     { bounce(); return true; }
+        if (key == KeyPress ('b', ModifierKeys::commandModifier | ModifierKeys::shiftModifier, 0))   { showReel (ctx); return true; }
         if (key == KeyPress ('a', ModifierKeys::commandModifier | ModifierKeys::shiftModifier, 0))
         {
             if (auto* ev = dynamic_cast<EditView*> (page.get())) ev->automateLastTweaked (false);
@@ -1789,154 +1792,8 @@ namespace mixchive
 
     void MainComponent::bounce()
     {
-        struct BouncePanel : public Component
-        {
-            BouncePanel (SessionController& s, PropertiesFile& st, std::function<void (const String&)> msg)
-                : session (s), settings (st), showMessage (std::move (msg))
-            {
-                title.setText ("Bounce", dontSendNotification);
-                title.setFont (theme::ui (18.0f, true));
-                mix.setButtonText ("Full mix (through the master chain)");
-                stemsMixed.setButtonText ("Stems, mixed: every track with its plugins, fader and pan");
-                stemsDry.setButtonText ("Stems, dry: every track's raw audio, no plugins");
-                busStems.setButtonText ("Bus stems: Instrumental, Lead Vocals, Doubles, Adlibs...");
-                mix.setToggleState (settings.getBoolValue ("bounceMix", true), dontSendNotification);
-                stemsMixed.setToggleState (settings.getBoolValue ("bounceStemsMixed", false), dontSendNotification);
-                stemsDry.setToggleState (settings.getBoolValue ("bounceStemsDry", false), dontSendNotification);
-                busStems.setToggleState (settings.getBoolValue ("bounceBusStems", false), dontSendNotification);
-
-                // Only the part selected on the ruler (right-drag across the bar numbers)
-                selection = session.getEdit().getTransport().getLoopRange();
-                if (selection.getLength().inSeconds() > 0.01)
-                {
-                    auto& ts = session.getEdit().tempoSequence;
-                    auto bar = [&ts] (te::TimePosition t) { return ts.toBarsAndBeats (t).bars + 1; };
-                    auto endBar = bar (selection.getEnd() - te::TimeDuration::fromSeconds (0.001));
-                    partOnly.setButtonText ("Only the selected part: bar " + String (bar (selection.getStart()))
-                                            + (endBar > bar (selection.getStart()) ? " to " + String (endBar) : String())
-                                            + "  (" + String (selection.getLength().inSeconds(), 1) + " s)");
-                    partOnly.setToggleState (settings.getBoolValue ("bouncePartOnly", false), dontSendNotification);
-                }
-                else
-                {
-                    partOnly.setButtonText ("Only the selected part  (right-drag across the bar numbers to select one)");
-                    partOnly.setEnabled (false);
-                }
-                ringOut.setButtonText ("Let reverb and delay ring out 3 s after it");
-                ringOut.setToggleState (settings.getBoolValue ("bounceRingOut", false), dontSendNotification);
-                ringOut.setEnabled (partOnly.getToggleState());
-                partOnly.onClick = [this] { ringOut.setEnabled (partOnly.getToggleState()); };
-
-                auto hasLame = SessionController::lameExecutable().existsAsFile();
-                format.addItem ("WAV, 24-bit", 1);
-                format.addItem ("WAV, 32-bit float", 2);
-                format.addItem ("MP3, 320 kbps" + String (hasLame ? "" : "  (needs LAME, see below)"), 3);
-                format.addItem ("MP3, 192 kbps" + String (hasLame ? "" : "  (needs LAME, see below)"), 4);
-                format.addItem ("AAC (.m4a), 256 kbps", 5);
-                format.setItemEnabled (3, hasLame);
-                format.setItemEnabled (4, hasLame);
-                auto saved = settings.getIntValue ("bounceFormat", 1);
-                format.setSelectedId (format.isItemEnabled (saved) ? saved : 1, dontSendNotification);
-                formatLabel.setText ("Format", dontSendNotification);
-
-                note.setColour (Label::textColourId, theme::dim);
-                note.setFont (theme::ui (12.0f));
-                note.setJustificationType (Justification::topLeft);
-                note.setText ("Files go to a dated folder in \"Bounces\" next to your session. Stems use the full song length (or the whole selected part) "
-                              "so they line up when imported anywhere. Returns (reverb/delay) are part of the full mix and bus stems."
-                              + String (hasLame ? "" : "\nMP3: run scripts/build-lame.sh once to build the LAME encoder, then rebuild KORD."),
-                              dontSendNotification);
-
-                go.onClick = [this] { run(); };
-                for (auto* c : std::initializer_list<Component*> { &title, &mix, &stemsMixed, &stemsDry, &busStems, &partOnly, &ringOut, &formatLabel, &format, &note, &go, &status })
-                    addAndMakeVisible (c);
-                setSize (560, 430);
-            }
-
-            void run()
-            {
-                SessionController::BounceOptions o;
-                o.mix = mix.getToggleState();
-                o.stemsMixed = stemsMixed.getToggleState();
-                o.stemsDry = stemsDry.getToggleState();
-                o.busStems = busStems.getToggleState();
-                using F = SessionController::BounceOptions::Format;
-                const F formats[] = { F::wav24, F::wav24, F::wav32, F::mp3_320, F::mp3_192, F::aac256 };
-                o.format = formats[jlimit (1, 5, format.getSelectedId())];
-                if (partOnly.isEnabled() && partOnly.getToggleState())
-                {
-                    o.range = selection;
-                    o.ringOut = ringOut.getToggleState();
-                }
-                if (partOnly.isEnabled()) settings.setValue ("bouncePartOnly", partOnly.getToggleState());
-                settings.setValue ("bounceRingOut", ringOut.getToggleState());
-
-                settings.setValue ("bounceMix", o.mix);
-                settings.setValue ("bounceStemsMixed", o.stemsMixed);
-                settings.setValue ("bounceStemsDry", o.stemsDry);
-                settings.setValue ("bounceBusStems", o.busStems);
-                settings.setValue ("bounceFormat", format.getSelectedId());
-
-                if (! (o.mix || o.stemsMixed || o.stemsDry || o.busStems))
-                {
-                    status.setText ("Tick at least one thing to bounce.", dontSendNotification);
-                    return;
-                }
-
-                go.setEnabled (false);
-                auto result = session.bounce (o, [this] (const String& m) { status.setText (m, dontSendNotification); });
-                go.setEnabled (true);
-
-                if (! result.files.isEmpty())
-                {
-                    status.setText ("Bounced " + String (result.files.size()) + " file(s).", dontSendNotification);
-                    showMessage ("Bounced " + String (result.files.size()) + " file(s) to " + result.folder.getFileName()
-                                 + (result.problems.isEmpty() ? String() : ". Problems: " + result.problems.joinIntoString ("; ")));
-                    result.folder.revealToUser();
-                    if (auto* dw = findParentComponentOfClass<DialogWindow>())
-                        dw->exitModalState (1);
-                }
-                else
-                {
-                    status.setText (result.problems.joinIntoString ("\n"), dontSendNotification);
-                }
-            }
-
-            void paint (Graphics& g) override { g.fillAll (theme::panel); }
-
-            void resized() override
-            {
-                auto r = getLocalBounds().reduced (18);
-                title.setBounds (r.removeFromTop (30));
-                r.removeFromTop (6);
-                for (auto* b : { &mix, &stemsMixed, &stemsDry, &busStems })
-                    b->setBounds (r.removeFromTop (26));
-                r.removeFromTop (10);
-                partOnly.setBounds (r.removeFromTop (26));
-                ringOut.setBounds (r.removeFromTop (26).withTrimmedLeft (24));
-                r.removeFromTop (10);
-                auto row = r.removeFromTop (28);
-                formatLabel.setBounds (row.removeFromLeft (70));
-                format.setBounds (row.removeFromLeft (260));
-                r.removeFromTop (10);
-                note.setBounds (r.removeFromTop (70));
-                auto bottom = r.removeFromBottom (32);
-                go.setBounds (bottom.removeFromRight (120));
-                status.setBounds (bottom.withTrimmedRight (10));
-            }
-
-            SessionController& session;
-            PropertiesFile& settings;
-            std::function<void (const String&)> showMessage;
-            Label title, formatLabel, note, status;
-            ToggleButton mix, stemsMixed, stemsDry, busStems, partOnly, ringOut;
-            te::TimeRange selection;
-            ComboBox format;
-            TextButton go { "Bounce" };
-        };
-
         DialogWindow::LaunchOptions o;
-        o.content.setOwned (new BouncePanel (session, settings, [this] (const String& m) { showMessage (m); }));
+        o.content.setOwned (makeBouncePanel (session, settings, [this] (const String& m) { showMessage (m); }).release());
         o.dialogTitle = "Bounce";
         o.dialogBackgroundColour = theme::panel;
         o.useNativeTitleBar = true;
@@ -1955,34 +1812,41 @@ namespace mixchive
     {
         if (currentPage != editPage) showPage (editPage);
 
-        auto well = [this] (const String& id)
+        // Where a toolbar section is now: in the toolbar, or in the playlist bar when it was moved there
+        // (by you, or by KORD in a window too narrow for everything). Empty when it's hidden.
+        auto section = [this] (const String& id) -> Rectangle<int>
         {
-            return [this, id]
-            {
-                for (auto& w : wells)
-                    if (w.id == id) return w.area;
-                return Rectangle<int>();
-            };
+            if (hiddenSections.contains (id)) return {};
+            for (auto& w : wells)
+                if (w.id == id) return w.area.getIntersection (getLocalBounds());
+            Rectangle<int> r;
+            for (auto* c : componentsOf (id))
+                if (c != nullptr && c->isVisible() && ! c->getBounds().isEmpty())
+                    r = r.isEmpty() ? c->getBounds() : r.getUnion (c->getBounds());
+            return r;
         };
-        // The union of the playlist's buttons with these labels (they live inside the Edit page).
+        auto well = [section] (const String& id) { return [section, id] { return section (id); }; };
+        // The two meters, when they sit side by side; else the vocal one.
+        auto meters = [section]
+        {
+            auto m = section ("meters"), v = section ("vocal");
+            if (m.isEmpty() || v.isEmpty()) return v.isEmpty() ? m : v;
+            auto both = m.getUnion (v);
+            return both.getHeight() < 70 && both.getWidth() < m.getWidth() + v.getWidth() + 40 ? both : v;
+        };
+        // The playlist bar's own buttons with these labels. Only the bar's: tracks have an S and an M too.
         auto buttons = [this] (StringArray labels)
         {
             return [this, labels]
             {
                 Rectangle<int> r;
-                std::function<void (Component&)> walk = [&] (Component& c)
-                {
-                    for (auto* child : c.getChildren())
-                    {
-                        if (auto* b = dynamic_cast<Button*> (child); b != nullptr && b->isShowing() && labels.contains (b->getButtonText()))
+                if (page != nullptr)
+                    for (auto* child : page->getChildren())
+                        if (auto* b = dynamic_cast<Button*> (child); b != nullptr && b->isVisible() && labels.contains (b->getButtonText()))
                         {
-                            auto area = getLocalArea (b->getParentComponent(), b->getBounds());
+                            auto area = getLocalArea (page.get(), b->getBounds());
                             r = r.isEmpty() ? area : r.getUnion (area);
                         }
-                        walk (*child);
-                    }
-                };
-                if (page != nullptr) walk (*page);
                 return r;
             };
         };
@@ -1990,12 +1854,12 @@ namespace mixchive
         {
             if (page == nullptr) return Rectangle<int>();
             auto r = page->getBounds();
-            Rectangle<int> bar;
+            int barBottom = 40;
             for (auto* child : page->getChildren())
                 if (auto* b = dynamic_cast<Button*> (child); b != nullptr && b->getButtonText() == "+ Track")
-                    bar = b->getBounds();
-            r.setTop (r.getY() + (bar.isEmpty() ? 60 : bar.getBottom() + 40));
-            return r.withHeight (jmin (r.getHeight(), 360));
+                    barBottom = b->getBottom();
+            r.setTop (r.getY() + barBottom + 16);
+            return r.reduced (10, 0).withHeight (jlimit (80, 360, r.getHeight() - 260));   // leaves room for the card under it
         };
 
         std::vector<help::TourStep> steps {
@@ -2005,15 +1869,21 @@ namespace mixchive
             { "Edit and Mix", "Edit is the playlist where you record and arrange. Mix is the mixer. Cmd+1 and Cmd+2 switch.", well ("views"), {} },
             { "Transport", "Play, stop, record and loop. TRACKING gives you the lowest delay while you record, at the same volume.", well ("transport"), {} },
             { "Counter, tempo and key", "Where you are in the song. Click TAP along with the beat to set the BPM; click the key to change it.", well ("counter"), {} },
-            { "Meters", "MASTER shows what the mix plays. VOCAL tells you if the lead vocal is buried, sitting well or too loud.", well ("vocal"), {} },
+            { "Meters", "MASTER shows what the mix plays. VOCAL tells you if the lead vocal is buried, sitting well or too loud.", meters, {} },
             { "Your session", "Click the name for recent songs. Import stems brings in an artist's files: sorted, checked and lined up.", well ("session"), {} },
             { "Tools", "Save, bounce the mix, your plugins, and this guide (press ? any time).", well ("tools"), {} },
-            { "Playlist bar", "Track height, Special tools (ten vocal effects), Perception (how your song really sounds), Automate, History, Lyrics and the mixer under the playlist.",
-              buttons ({ "S", "M", "L", "Special", "Perception", "Automate", "History", "Lyrics", "Mixer" }), {} },
+            { "Editing", "Add tracks, switch between the pointer and the scissors, snap to the grid, zoom, and make the tracks small, medium or large (S M L).",
+              buttons ({ "+ Track", "Pointer", "Cut", "Snap to grid", "-", "+", "Fit", "S", "M", "L" }), {} },
+            { "Creative tools", "Capture makes a video of your song. Special has ten vocal effects, Perception tells you how the song really sounds. "
+                                "Then automation, History, Lyrics, and the mixer under the playlist.",
+              buttons ({ "Capture", "Special", "Perception", "Automate", "History", "Lyrics", "Mixer" }), {} },
             { "Tracks and takes", "Arm REC with R and loop a line (L) to record takes: they land on lanes under REC. "
                                   "Right-drag the bar numbers to make a loop. Right-click a clip for the vocal tools.", tracksArea, {} },
             { "You're set", "Press ? for every shortcut and the full feature list. Make something good.", {}, {} },
         };
+
+        // A part you've hidden from the toolbar has nothing to show: leave its step out.
+        steps.erase (std::remove_if (steps.begin(), steps.end(), [] (auto& step) { return step.target && step.target().getWidth() < 40; }), steps.end());
 
         tourOverlay = std::make_unique<help::TourOverlay> (std::move (steps), [this]
         {
@@ -2942,6 +2812,44 @@ namespace mixchive
 
 namespace mixchive
 {
+    StringArray MainComponent::tourProblems (te::Engine& engine, PluginCatalog& catalog)
+    {
+        StringArray problems;
+        auto before = settingsFolderOverride();
+        auto temp = File::createTempFile ("kord-tour");
+        temp.createDirectory();
+        settingsFolderOverride() = temp.getFullPathName();
+        {
+            MainComponent mc (engine, catalog);
+            mc.startScreen.reset();
+            struct Layout { const char *name, *docked, *hidden; size_t steps; };
+            for (auto& l : { Layout { "usual", "", "", 12 }, Layout { "meters moved", "meters,vocal", "", 12 },
+                             Layout { "transport moved", "transport", "", 12 }, Layout { "meters hidden", "", "meters,vocal", 11 } })
+                for (auto size : { Point<int> (1100, 640), Point<int> (1280, 720), Point<int> (1500, 860), Point<int> (1920, 1010), Point<int> (2560, 1400) })
+                {
+                    mc.tourOverlay.reset();
+                    mc.sectionPos.clear();
+                    mc.dockedSections = StringArray::fromTokens (l.docked, ",", {});
+                    mc.hiddenSections = StringArray::fromTokens (l.hidden, ",", {});
+                    mc.showPage (editPage);
+                    mc.setSize (size.x, size.y);
+                    mc.resized();
+                    mc.startTour();
+                    if (auto* t = dynamic_cast<help::TourOverlay*> (mc.tourOverlay.get()))
+                        for (auto& p : t->problems (size.x >= (String (l.docked) == "transport" ? 1900 : 1500) ? l.steps : 0)) problems.add (String (l.name) + ", " + String (size.x) + " wide: " + p);
+                }
+            // The window changes size during the tour: the highlight goes along.
+            mc.hiddenSections.clear();
+            mc.setSize (1600, 800);
+            if (auto* t = dynamic_cast<help::TourOverlay*> (mc.tourOverlay.get()))
+                for (auto& p : t->problems (0)) problems.add ("after resizing: " + p);
+            mc.tourOverlay.reset();
+        }
+        settingsFolderOverride() = before;
+        temp.deleteRecursively();
+        return problems;
+    }
+
     void MainComponent::writeWindowPreview (te::Engine& engine, PluginCatalog& catalog, const File& png, const StringArray& docked, int width)
     {
         if (auto guideTab = SystemStats::getEnvironmentVariable ("KORD_PREVIEW_GUIDE", {}); guideTab.isNotEmpty())
@@ -3058,6 +2966,15 @@ namespace mixchive
                 png.deleteFile();
                 FileOutputStream os (png);
                 PNGImageFormat().writeImageToStream (img, os);
+                return;
+            }
+            if (SystemStats::getEnvironmentVariable ("KORD_PREVIEW_BOUNCE", {}).isNotEmpty())   // the Bounce window
+            {
+                auto panel = makeBouncePanel (mc.session, mc.settings, [] (const String&) {});
+                auto shot = panel->createComponentSnapshot (panel->getLocalBounds(), true, 1.5f);
+                png.deleteFile();
+                FileOutputStream os (png);
+                PNGImageFormat().writeImageToStream (shot, os);
                 return;
             }
             if (SystemStats::getEnvironmentVariable ("KORD_PREVIEW_SPECIALMENU", {}).isNotEmpty())   // the Special tools screen

@@ -817,11 +817,13 @@ namespace mixchive
     }
 
     //==========================================================================
-    SendSlot::SendSlot (AppContext& c, te::Track* t, te::AuxSendPlugin* s, char l)
-        : ctx (c), track (t), send (s), letter (l)
+    SendSlot::SendSlot (AppContext& c, te::Track* t, te::AuxSendPlugin* s, char l, te::AuxSendPlugin* a)
+        : ctx (c), track (t), send (s), letter (l), above (a)
     {
+        fedByAbove = s != nullptr && a != nullptr && ctx.session.returnFeeds (a->getBusNumber(), s->getBusNumber());
         setTooltip (send != nullptr ? "Send to " + ctx.session.busName (s->getBusNumber())
-                                      + ". Drag left/right for level, double-click for 0 dB, right-click for more."
+                                      + (fedByAbove ? ". " + ctx.session.busName (a->getBusNumber()) + " plays into it too" : String())
+                                      + ". Drag left/right for level, up/down to change the order, double-click for 0 dB, right-click for more."
                                     : "Send " + String::charToString ((juce_wchar) letter) + ": click to send to a return");
     }
 
@@ -850,12 +852,24 @@ namespace mixchive
         g.fillRoundedRectangle (r, 2.0f);
         g.setColour (theme::accent.withAlpha (s->isEnabled() ? 0.35f : 0.12f));
         g.fillRoundedRectangle (r.withWidth (r.getWidth() * jlimit (0.0f, 1.0f, pos)), 2.0f);
-        g.setColour (theme::line.brighter (0.15f));
-        g.drawRoundedRectangle (r, 2.0f, 1.0f);
+        g.setColour (dropHere ? theme::accent : theme::line.brighter (0.15f));
+        g.drawRoundedRectangle (r, 2.0f, dropHere ? 2.0f : 1.0f);
 
-        g.setColour (theme::text);
-        g.setFont (theme::ui (11.0f, true));
         auto inner = r.reduced (4.0f, 0.0f);
+        if (fedByAbove)   // an arrow down from the effect above: that one plays into this one
+        {
+            auto a = inner.removeFromLeft (11.0f);
+            Path p;
+            p.startNewSubPath (a.getX() + 1.0f, a.getY());
+            p.lineTo (a.getX() + 1.0f, a.getCentreY());
+            p.lineTo (a.getX() + 7.5f, a.getCentreY());
+            p.startNewSubPath (a.getX() + 4.8f, a.getCentreY() - 2.7f);
+            p.lineTo (a.getX() + 7.5f, a.getCentreY());
+            p.lineTo (a.getX() + 4.8f, a.getCentreY() + 2.7f);
+            g.setColour (theme::accent.brighter (0.2f));
+            g.strokePath (p, PathStrokeType (1.4f));
+        }
+        g.setColour (theme::text);
         g.setFont (theme::mono (9.0f));
         auto db = s->getGainDb();
         g.drawText (db <= -60.0f ? String ("-inf") : String (db, 1), inner.removeFromRight (30.0f), Justification::centredRight);
@@ -865,7 +879,7 @@ namespace mixchive
 
     void SendSlot::mouseDown (const MouseEvent& e)
     {
-        dragged = false;
+        dragged = reordering = false;
         if (auto* s = dynamic_cast<te::AuxSendPlugin*> (send.get()))
         {
             if (! e.mods.isPopupMenu())
@@ -880,7 +894,23 @@ namespace mixchive
     {
         if (auto* s = dynamic_cast<te::AuxSendPlugin*> (send.get()))
         {
-            if (e.mods.isPopupMenu() || std::abs (e.getDistanceFromDragStartX()) < 2)
+            if (e.mods.isPopupMenu())
+                return;
+            auto dx = std::abs (e.getDistanceFromDragStartX()), dy = std::abs (e.getDistanceFromDragStartY());
+            auto* column = findParentComponentOfClass<SendColumn>();
+            if (! dragged && ! reordering && column != nullptr && dy > 7 && dy > dx)
+            {
+                reordering = true;
+                setMouseCursor (MouseCursor::DraggingHandCursor);
+                ctx.showMessage ("Drop " + ctx.session.busName (s->getBusNumber()) + " on another send to swap which effect comes first.");
+            }
+            if (reordering)
+            {
+                auto* over = column->slotAt (e.getEventRelativeTo (column).getPosition());
+                column->showDrop (over == this ? nullptr : over);
+                return;
+            }
+            if (! dragged && dx < 3)
                 return;
             dragged = true;
             auto startPos = te::decibelsToVolumeFaderPosition (dragStartDb);
@@ -901,8 +931,36 @@ namespace mixchive
         }
     }
 
+    // `first` comes before `second`, and plays into it.
+    static void orderSends (AppContext& ctx, te::Track::Ptr track, te::Plugin::Ptr first, te::Plugin::Ptr second)
+    {
+        MessageManager::callAsync ([&ctx, track, first, second]
+        {
+            auto* a = dynamic_cast<te::AuxSendPlugin*> (first.get());
+            auto* b = dynamic_cast<te::AuxSendPlugin*> (second.get());
+            if (a == nullptr || b == nullptr || track == nullptr) return;
+            auto na = ctx.session.busName (a->getBusNumber()), nb = ctx.session.busName (b->getBusNumber());
+            ctx.session.putSendBefore (*track, *a, *b);
+            ctx.showMessage (na + " comes first now and plays into " + nb + ", for every track that uses them. How much: the send on "
+                             + na + "'s own channel. Cmd+Z undoes it.");
+        });
+    }
+
     void SendSlot::mouseUp (const MouseEvent& e)
     {
+        if (reordering)
+        {
+            reordering = false;
+            setMouseCursor (MouseCursor::NormalCursor);
+            auto* column = findParentComponentOfClass<SendColumn>();
+            if (column == nullptr) return;
+            column->showDrop (nullptr);
+            auto* over = column->slotAt (e.getEventRelativeTo (column).getPosition());
+            if (over == nullptr || over == this) return;
+            if (over->getY() < getY()) orderSends (ctx, track, send, over->send);
+            else                       orderSends (ctx, track, over->send, send);
+            return;
+        }
         if (dragged || ! getLocalBounds().contains (e.getPosition()))
             return;
 
@@ -913,11 +971,39 @@ namespace mixchive
         m.addItem (1, send->isEnabled() ? "Mute send" : "Unmute send");
         m.addItem (2, "Set to 0 dB");
         m.addSeparator();
+        auto mine = getSend()->getBusNumber();
+        auto others = ctx.session.getSends (track.get());
+        others.removeIf ([mine] (te::AuxSendPlugin* o) { return o->getBusNumber() == mine; });
+        Array<te::Plugin::Ptr> keep;
+        for (int i = 0; i < others.size(); ++i)
+        {
+            auto bus = others[i]->getBusNumber();
+            auto me = ctx.session.busName (mine), other = ctx.session.busName (bus);
+            auto into = ctx.session.returnFeeds (mine, bus), from = ctx.session.returnFeeds (bus, mine);
+            m.addItem (100 + i, me + " first, into " + other, true, into);
+            m.addItem (200 + i, other + " first, into " + me, true, from);
+            m.addItem (300 + i, me + " and " + other + " side by side", true, ! into && ! from);
+            m.addSeparator();
+            keep.add (others[i]);
+        }
         m.addItem (3, "Remove send");
-        m.showMenuAsync (PopupMenu::Options().withTargetComponent (this), [&context = ctx, p = send] (int r)
+        m.showMenuAsync (PopupMenu::Options().withTargetComponent (this), [&context = ctx, p = send, t = track, keep] (int r)
         {
             auto* s = dynamic_cast<te::AuxSendPlugin*> (p.get());
             if (s == nullptr || r == 0) return;
+            if (r >= 100)
+            {
+                auto other = keep[r % 100];
+                if (r < 200)      orderSends (context, t, p, other);
+                else if (r < 300) orderSends (context, t, other, p);
+                else if (auto* o = dynamic_cast<te::AuxSendPlugin*> (other.get()))
+                    MessageManager::callAsync ([&context, a = s->getBusNumber(), b = o->getBusNumber()]
+                    {
+                        context.session.separateSends (a, b);
+                        context.showMessage (context.session.busName (a) + " and " + context.session.busName (b) + " are side by side: neither plays into the other.");
+                    });
+                return;
+            }
             context.session.beginAction();
             if (r == 1) p->setEnabled (! p->isEnabled());
             if (r == 2) s->setGainDb (0.0f);
@@ -942,7 +1028,8 @@ namespace mixchive
         {
             if (r >= 10 && r - 10 < returns.size())
             {
-                context.session.addSend (t.get(), context.session.returnBusFor (*returns[r - 10]));
+                if (context.session.addSend (t.get(), context.session.returnBusFor (*returns[r - 10])) == nullptr)
+                    context.showMessage (returns[r - 10]->getName() + " already plays into " + t->getName() + ": sending back would be a feedback loop.");
             }
             else if (r == 1)
             {
@@ -964,7 +1051,15 @@ namespace mixchive
     {
         auto sends = ctx.session.getSends (t);
         for (int i = 0; i < jmax (minSlots, sends.size() + 1); ++i)
-            addAndMakeVisible (slots.add (new SendSlot (ctx, t, i < sends.size() ? sends[i] : nullptr, (char) ('A' + i))));
+            addAndMakeVisible (slots.add (new SendSlot (ctx, t, i < sends.size() ? sends[i] : nullptr, (char) ('A' + i),
+                                                         i > 0 && i < sends.size() ? sends[i - 1] : nullptr)));
+    }
+
+    SendSlot* SendColumn::slotAt (Point<int> p) const
+    {
+        for (auto* s : slots)
+            if (s->isVisible() && s->getSend() != nullptr && p.y >= s->getY() && p.y <= s->getBottom()) return s;
+        return nullptr;
     }
 
     void SendColumn::resized()
@@ -1074,6 +1169,52 @@ namespace mixchive
     }
 
     //==========================================================================
+    namespace
+    {
+        // BYP: every plugin on the channel off, and back on the way they were.
+        struct ChainBypass : Button
+        {
+            ChainBypass (AppContext& c, te::Track::Ptr t) : Button ("Bypass all plugins"), ctx (c), track (std::move (t))
+            {
+                auto state = ctx.session.chainState (track.get());
+                off = state == SessionController::ChainState::off;
+                auto* at = dynamic_cast<te::AudioTrack*> (track.get());
+                auto frozen = at != nullptr && ctx.session.isFrozen (*at);
+                setEnabled (state != SessionController::ChainState::empty && ! frozen);
+                setTooltip (frozen ? "This track is frozen: unfreeze it first"
+                                   : off ? "The plugins on this channel are off. Click to bring them back."
+                                         : "Bypass every plugin on this channel. Click again to bring back the ones that were on.");
+                onClick = [this]
+                {
+                    MessageManager::callAsync ([&context = ctx, t = track]   // the strips are rebuilt by the change
+                    {
+                        auto name = t != nullptr ? t->getName() : String ("the master");
+                        auto n = context.session.toggleChain (t.get());
+                        auto nowOff = context.session.chainState (t.get()) == SessionController::ChainState::off;
+                        context.showMessage (String (n) + (n == 1 ? " plugin" : " plugins") + (nowOff ? " bypassed on " : " back on: ") + name + ".");
+                    });
+                };
+            }
+
+            void paintButton (Graphics& g, bool over, bool down) override
+            {
+                auto r = getLocalBounds().toFloat().reduced (0.5f);
+                auto fill = off ? theme::warn : theme::raised.brighter (over ? 0.15f : 0.04f);
+                g.setColour (isEnabled() ? (down ? fill.darker (0.2f) : fill) : theme::panel);
+                g.fillRoundedRectangle (r, 3.0f);
+                g.setColour (off ? theme::warn.brighter (0.2f) : theme::line.brighter (0.15f));
+                g.drawRoundedRectangle (r, 3.0f, 1.0f);
+                g.setColour (off ? Colours::black.withAlpha (0.85f) : theme::text.withAlpha (isEnabled() ? 0.85f : 0.25f));
+                g.setFont (theme::ui (9.0f, true));
+                g.drawText ("BYP", r, Justification::centred);
+            }
+
+            AppContext& ctx;
+            te::Track::Ptr track;
+            bool off = false;
+        };
+    }
+
     ChannelStrip::ChannelStrip (AppContext& c, te::Track* t, int numSlots)
         : ctx (c), track (t)
     {
@@ -1085,10 +1226,16 @@ namespace mixchive
         inserts = std::make_unique<InsertColumn> (ctx, track.get(), numSlots);
         addAndMakeVisible (*inserts);
 
-        if (track != nullptr && ! ctx.session.isReturn (*track))
+        if (track != nullptr)   // returns too: a delay can play into the reverb
         {
             sends = std::make_unique<SendColumn> (ctx, track.get(), numSlots >= 8 ? 4 : 2);
             addAndMakeVisible (*sends);
+        }
+
+        if (numSlots >= 8)   // the Mix tab
+        {
+            bypass = std::make_unique<ChainBypass> (ctx, track);
+            addAndMakeVisible (*bypass);
         }
 
         meter = std::make_unique<LevelMeter> (ctx.session.meterFor (track.get()));
@@ -1234,11 +1381,24 @@ namespace mixchive
                 m.addItem (5001, "Output to...");
                 m.addItem (5002, "Move left");
                 m.addItem (5003, "Move right");
+                m.addSeparator();
+                if (ctx.session.isRecTrack (*track))            m.addItem (5004, "Remove the REC track", ! ctx.session.isRecording());
+                else if (ctx.session.getRecTrack() == nullptr)  m.addItem (5005, "Add a REC track");
             }
             m.showMenuAsync (PopupMenu::Options().withTargetComponent (this),
                              [safe = SafePointer<ChannelStrip> (this), &context = ctx, t = track] (int r)
             {
                 if (r == 5001 && safe != nullptr) { safe->showOutputMenu(); return; }
+                if (r == 5004 || r == 5005)
+                {
+                    MessageManager::callAsync ([&context, t, r]
+                    {
+                        if (r == 5004) context.session.deleteTrack (t.get());
+                        else           context.session.addRecTrack();
+                        context.showMessage (r == 5004 ? "REC removed. + Track > REC track brings one back, Cmd+Z undoes it." : "REC track added.");
+                    });
+                    return;
+                }
                 if ((r == 5002 || r == 5003) && t != nullptr)
                 {
                     MessageManager::callAsync ([&context, t, left = r == 5002]
@@ -1289,7 +1449,13 @@ namespace mixchive
             }
         };
 
-        section (6, "INSERTS", latency > 0 ? String (latency) + " smp" : String());
+        section (6, "INSERTS", latency > 0 && bypass == nullptr ? String (latency) + " smp" : String());
+        if (latency > 0 && bypass != nullptr)
+        {
+            g.setColour (theme::warn);
+            g.setFont (theme::mono (9.0f));
+            g.drawText (String (latency), 48, 6, bypass->getX() - 52, 14, Justification::centredRight);
+        }
         if (sends != nullptr)
             section (sends->getY() - 16, "SENDS");
         section (outputTop + 2, "OUTPUT");
@@ -1346,7 +1512,8 @@ namespace mixchive
     void ChannelStrip::resized()
     {
         auto r = getLocalBounds().reduced (6, 0);
-        r.removeFromTop (22);
+        auto head = r.removeFromTop (22);
+        if (bypass != nullptr) bypass->setBounds (head.removeFromRight (28).withTrimmedTop (6).withHeight (14));
 
         r.removeFromBottom (26);   // name plate
 

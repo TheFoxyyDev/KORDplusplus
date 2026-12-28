@@ -3,6 +3,8 @@ build/
 external/*
 # ...except the rhyme dictionary, which isn't fetched
 !external/cmudict/
+# ...and the Analog DSP Pack, whose own repository is private
+!external/analog-dsp-pack/
 ._*
 .DS_Store
 *.autosave

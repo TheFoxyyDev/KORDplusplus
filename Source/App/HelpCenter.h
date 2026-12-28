@@ -32,6 +32,7 @@ namespace mixchive::help
         bool keyPressed (const juce::KeyPress&) override;
         void mouseDown (const juce::MouseEvent&) override;
         void parentSizeChanged() override;
+        juce::StringArray problems (size_t expectedSteps);   // steps whose highlight or card is wrong (0: any number of steps)
         void jumpTo (int step)   { go (step); hole = holeTo; stopTimer(); repaint(); }   // no animation (previews)
 
     private:
@@ -44,6 +45,7 @@ namespace mixchive::help
         juce::Rectangle<int> card;
 
         void go (int i);
+        juce::Rectangle<float> targetOf (const TourStep&) const;
         void finish();
         void layoutCard();
         void timerCallback() override;

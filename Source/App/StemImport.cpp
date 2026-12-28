@@ -507,6 +507,13 @@ namespace mixchive::stems
                         s.newSession (std::nullopt);
                         report.add ("New session from the vocal template");
                     }
+                    if (o.recTrack) s.addRecTrack();
+                    else if (auto* rec = s.getRecTrack())
+                    {
+                        bool empty = true;   // nothing in the session yet
+                        for (auto* t : s.getTracks()) empty &= t->getClips().isEmpty();
+                        if (empty) s.deleteTrack (rec);
+                    }
                     s.beginAction ("Import stems");
                 });
 

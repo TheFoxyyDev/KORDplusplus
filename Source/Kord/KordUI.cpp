@@ -119,7 +119,9 @@ namespace kord::ui
             auto* editor = new TextEditor();
             editor->setJustification (Justification::centred);
             editor->setFont (mono (13.0f));
-            editor->setText (String (getValue(), 2), false);
+            auto* prm = owner.parameter;
+            const auto speaksForItself = dynamic_cast<AudioParameterFloat*> (prm) == nullptr;   // its text isn't its number
+            editor->setText (speaksForItself ? prm->getCurrentValueAsText() : String (getValue(), 2), false);
             editor->selectAll();
             editor->setColour (TextEditor::backgroundColourId, raised());
             editor->setColour (TextEditor::outlineColourId, owner.accent);
@@ -129,10 +131,19 @@ namespace kord::ui
             owner.addAndMakeVisible (editor);
             editor->grabKeyboardFocus();
             SafePointer<TextEditor> safe (editor);
-            auto finish = [this, safe] (bool apply)
+            auto finish = [this, safe, prm, speaksForItself] (bool apply)
             {
                 if (safe == nullptr) return;
-                if (apply)
+                if (apply && speaksForItself)
+                {
+                    auto t = safe->getText().trim();
+                    auto* choice = dynamic_cast<AudioParameterChoice*> (prm);
+                    if (choice == nullptr)
+                        setValue (prm->convertFrom0to1 (prm->getValueForText (t)), sendNotificationSync);
+                    else if (auto i = choice->choices.indexOf (t, true); i >= 0)
+                        setValue (i, sendNotificationSync);
+                }
+                else if (apply)
                 {
                     auto t = safe->getText().trim().toLowerCase();
                     auto v = t.getDoubleValue();

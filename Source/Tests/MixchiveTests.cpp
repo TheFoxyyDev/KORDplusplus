@@ -1,3 +1,4 @@
+#include "ToneM4a.h"
 #include "../Kord/KordPlugin.h"
 #include "../Kord/PitchTrack.h"
 #include "../Kord/KordRegistry.h"
@@ -9,6 +10,7 @@
 // Headless tests: run with  Mixchive.app/Contents/MacOS/Mixchive --run-tests  (or ctest).
 // They never touch your real plugin catalog or sessions: everything goes to a temp folder.
 
+#include "App/MediaWindows.h"
 #include "App/SessionController.h"
 #include "App/FitWindow.h"
 #include "Shared/PluginNaming.h"
@@ -26,6 +28,7 @@
 #include "App/VocalMeter.h"
 #include "App/MainComponent.h"
 #include "App/Views.h"
+#include "App/ChannelStrip.h"
 #include "App/ScanCoordinator.h"
 #include "App/AcceptanceRunner.h"
 #include "App/StemImport.h"
@@ -35,6 +38,8 @@
 #include "App/Psychoacoustics.h"
 #include "App/AutomationShapes.h"
 #include "App/SpecialTools.h"
+#include "App/Reel.h"
+#include "App/VideoWriter.h"
 
 namespace mixchive
 {
@@ -644,7 +649,9 @@ namespace mixchive
                 expect (s.getInputFor (*s.getRecTrack()).isEmpty());
             }
             s.deleteTrack (s.getRecTrack());
-            expect (s.getRecTrack() != nullptr, "REC track can't be deleted");
+            expect (s.getRecTrack() == nullptr, "REC can be removed");
+            s.undoSteps (1);
+            expect (s.getRecTrack() != nullptr, "and undo brings it back");
             auto* mv1 = trackNamed (s, "Main Vocal 1");
             expect (mv1 != nullptr && s.outputNameFor (mv1) == "LEAD VOCALS");
             StringArray returnNames;
@@ -1510,6 +1517,7 @@ namespace mixchive
                     expect (s.getSends (voxTrack).size() >= 2, "reverb and delay sends on the vocal");
                 }
                 expect (roughTrack != nullptr && roughTrack->isMuted (false), "the rough mix on a muted track");
+                expect (s.getRecTrack() != nullptr, "a session you're already working in keeps its REC");
             }
 
             beginTest ("Bounce: stems of tracks inside buses contain audio, dry and mixed; bus stems; AAC");
@@ -1530,13 +1538,8 @@ namespace mixchive
                 o = {};
                 o.format = SessionController::BounceOptions::Format::aac256;
                 auto a = s.bounce (o, {});
-               #if JUCE_MAC
                 expect (! a.files.isEmpty() && File (a.files[0]).hasFileExtension ("m4a") && File (a.files[0]).getSize() > 1000,
                         a.problems.joinIntoString ("; "));
-               #else
-                // No AAC encoder outside macOS: KORD keeps a WAV and says so.
-                expect (! a.files.isEmpty() && File (a.files[0]).hasFileExtension ("wav") && ! a.problems.isEmpty());
-               #endif
 
                 o.format = SessionController::BounceOptions::Format::mp3_320;
                 auto m = s.bounce (o, {});
@@ -3766,6 +3769,119 @@ namespace mixchive
                     expect (diffDb < -30.0, "an on-pitch note passes through unchanged: " + String (diffDb, 1) + " dB");
                 }
 
+                // The five things added in 0.2.2, on a voice-like tone whose pitch we decide per sample.
+                {
+                    using PitchAt = std::function<float (double)>;   // seconds -> MIDI note, 0 = silence
+                    auto sing = [&] (const String& settings, PitchAt pitchAt, double seconds)
+                    {
+                        auto p = make ("KORD:autotune");
+                        set (*p, "key", 0); set (*p, "scale", 1); set (*p, "speed", 0);
+                        for (auto& t : StringArray::fromTokens (settings, " ", {}))
+                            set (*p, t.upToFirstOccurrenceOf ("=", false, false).toRawUTF8(), t.fromFirstOccurrenceOf ("=", false, false).getFloatValue());
+                        p->prepareToPlay (48000.0, 512);   // the mode is picked when it starts
+                        const int n = (int) (seconds * 48000.0);
+                        AudioBuffer<float> b (2, n + 4096);
+                        b.clear();
+                        double phase = 0;
+                        for (int i = 0; i < n; ++i)
+                        {
+                            auto m = pitchAt (i / 48000.0);
+                            float v = 0;
+                            if (m > 0)
+                            {
+                                phase += 440.0 * std::pow (2.0, (m - 69.0) / 12.0) / 48000.0;
+                                for (int h = 1; h <= 12; ++h) v += (float) std::sin (MathConstants<double>::twoPi * phase * h) / (float) h;
+                            }
+                            b.setSample (0, i, v * 0.15f); b.setSample (1, i, v * 0.15f);
+                        }
+                        render (*p, b);
+                        auto lat = p->getLatencySamples();
+                        AudioBuffer<float> out (1, n);
+                        out.copyFrom (0, 0, b, 0, jmin (lat, 4096), n);
+                        return out;
+                    };
+                    // The notes heard between two moments
+                    auto notesIn = [] (const AudioBuffer<float>& b, double from, double to)
+                    {
+                        kord::pitchrt::Yin y;
+                        y.prepare (48000.0);
+                        std::vector<float> m;
+                        for (int i = 0; i < jmin (b.getNumSamples(), (int) (to * 48000.0)); ++i)
+                            if (y.push (b.getSample (0, i)) && y.hz > 0 && i >= (int) (from * 48000.0)) m.push_back (69.0f + 12.0f * std::log2 (y.hz / 440.0f));
+                        std::sort (m.begin(), m.end());
+                        return m;
+                    };
+                    auto mid = [] (const std::vector<float>& m) { return m.empty() ? 0.0f : m[m.size() / 2]; };
+                    auto spread = [] (const std::vector<float>& m) { return m.size() < 10 ? 0.0f : (m[m.size() * 95 / 100] - m[m.size() * 5 / 100]) * 100.0f; };
+
+                    // 1. The second word starts on the note, even at a slow speed.
+                    PitchAt twoWords = [] (double t) { return t < 0.6 ? 69.4f : t < 0.8 ? 0.0f : 69.4f; };
+                    auto word = notesIn (sing ("speed=200", twoWords, 1.4), 0.84, 0.90);
+                    logMessage ("Autotune word start at a slow speed: " + String (mid (word), 2) + " (69.00 = on the note)");
+                    expectWithinAbsoluteError (mid (word), 69.0f, 0.10f, "a word starts on the note");
+
+                    // 2. Vibrato: hard tuning flattens it, the knob brings it back; and it can flatten a slow setting.
+                    PitchAt vib = [] (double t) { return 69.1f + 0.35f * (float) std::sin (MathConstants<double>::twoPi * 5.5 * t); };
+                    auto flat  = spread (notesIn (sing ("speed=0", vib, 3.0), 1.0, 2.9));
+                    auto kept  = spread (notesIn (sing ("speed=0 vibrato=67", vib, 3.0), 1.0, 2.9));
+                    auto slow  = spread (notesIn (sing ("speed=200", vib, 3.0), 1.0, 2.9));
+                    auto still = spread (notesIn (sing ("speed=200 vibrato=-100", vib, 3.0), 1.0, 2.9));
+                    logMessage ("Autotune vibrato of 70 cents: hard " + String (flat, 0) + ", hard + kept " + String (kept, 0)
+                                + ", slow " + String (slow, 0) + ", slow + flattened " + String (still, 0));
+                    expect (flat < 25.0f, "hard tuning is flat");
+                    expect (kept > 45.0f && kept < 95.0f, "the knob keeps your own vibrato");
+                    expect (slow > 45.0f && still < slow * 0.5f, "the knob flattens it at a slow speed");
+
+                    // 3. A new note inside a word (70.6 pulls to 71): looser runs take longer to get there, looser long notes don't.
+                    PitchAt step = [] (double t) { return t < 0.8 ? 69.0f : 71.35f; };
+                    auto early = [&] (const String& s) { return std::abs (mid (notesIn (sing (s, step, 2.0), 0.85, 0.89)) - 71.0f) * 100.0f; };
+                    auto tight = early ("speed=10"), runs = early ("speed=10 runs=100"), longs = early ("speed=10 held=100");
+                    logMessage ("Autotune 60 ms into a new note, off by: " + String (tight, 0) + " cents, runs loosened " + String (runs, 0) + ", long notes loosened " + String (longs, 0));
+                    expect (tight < 15.0f && longs < 15.0f && runs > 18.0f, "runs can stay natural on their own");
+                    // A long note that sags after a while: loosened, it's followed more slowly.
+                    PitchAt sag = [] (double t) { return t < 1.0 ? 69.0f : 69.35f; };
+                    auto late = [&] (const String& s) { return std::abs (mid (notesIn (sing (s, sag, 2.0), 1.05, 1.10)) - 69.0f) * 100.0f; };
+                    auto sagTight = late ("speed=10"), sagLoose = late ("speed=10 held=100");
+                    logMessage ("Autotune when a long note drifts: " + String (sagTight, 0) + " cents, long notes loosened " + String (sagLoose, 0));
+                    expect (sagTight < 12.0f && sagLoose > 18.0f, "long notes can move more on their own");
+
+                    // 4. Switching A off sends 69.3 to the next allowed note, B; switching on A# catches it there.
+                    PitchAt between = [] (double) { return 69.4f; };
+                    auto noA = mid (notesIn (sing ("note9=2 note7=2", between, 1.5), 0.5, 1.4));
+                    auto withAs = mid (notesIn (sing ("note9=2 note10=1", between, 1.5), 0.5, 1.4));
+                    logMessage ("Autotune with A off: " + String (noA, 2) + ", and A# on: " + String (withAs, 2));
+                    expectWithinAbsoluteError (noA, 71.0f, 0.1f, "a note you switch off is skipped");
+                    expectWithinAbsoluteError (withAs, 70.0f, 0.1f, "a note you switch on is used");
+                    auto none = String();
+                    for (int pc = 0; pc < 12; ++pc) none << "note" << pc << "=2 ";
+                    expectWithinAbsoluteError (mid (notesIn (sing (none, between, 1.5), 0.5, 1.4)), 69.4f, 0.1f, "all notes off: nothing is corrected");
+
+                    // 5. Throat: the same note, a darker or brighter voice, about as loud, in both modes.
+                    PitchAt low = [] (double) { return 57.0f; };
+                    auto bright = [] (const AudioBuffer<float>& b)   // how much of the sound is high
+                    {
+                        double d = 0, e = 1.0e-12;
+                        for (int i = 24001; i < b.getNumSamples() - 4800; ++i)
+                        {
+                            auto x = b.getSample (0, i), px = b.getSample (0, i - 1);
+                            d += (x - px) * (x - px); e += x * x;
+                        }
+                        return (float) std::sqrt (d / e);
+                    };
+                    for (auto* mode : { "mode=0", "mode=1" })
+                    {
+                        auto normal = sing (mode, low, 1.5), deep = sing (String (mode) + " formant=-5", low, 1.5), tiny = sing (String (mode) + " formant=5", low, 1.5);
+                        auto loud = [] (const AudioBuffer<float>& b) { return Decibels::gainToDecibels (b.getRMSLevel (0, 24000, 40000)); };
+                        logMessage (String ("Autotune throat ") + mode + ": notes " + String (mid (notesIn (deep, 0.5, 1.4)), 2) + " / " + String (mid (notesIn (normal, 0.5, 1.4)), 2) + " / " + String (mid (notesIn (tiny, 0.5, 1.4)), 2)
+                                    + ", brightness " + String (bright (deep), 3) + " / " + String (bright (normal), 3) + " / " + String (bright (tiny), 3)
+                                    + ", level " + String (loud (deep) - loud (normal), 1) + " / 0 / " + String (loud (tiny) - loud (normal), 1) + " dB");
+                        expectWithinAbsoluteError (mid (notesIn (deep, 0.5, 1.4)), 57.0f, 0.1f, "deeper, same note");
+                        expectWithinAbsoluteError (mid (notesIn (tiny, 0.5, 1.4)), 57.0f, 0.1f, "smaller, same note");
+                        expect (bright (deep) < bright (normal) * 0.92f && bright (tiny) > bright (normal) * 1.08f, "the voice's colour moves");
+                        expect (std::abs (loud (deep) - loud (normal)) < 3.0f && std::abs (loud (tiny) - loud (normal)) < 3.0f, "about as loud");
+                    }
+                }
+
                 auto voc = make ("KORD:vocoder");
                 set (*voc, "carrier", 1);
                 expect (rmsDb (run (*voc, 300.0f, 0.3f), 24000, 48000) > -40.0f, "the vocoder plays its chord where the voice is");
@@ -3901,6 +4017,38 @@ namespace mixchive
                     else
                         logMessage ("Glide not checked: the notes don't touch (" + String (notes[1].startFrame - notes[0].endFrame) + " frames apart)");
                 }
+            }
+
+            beginTest ("Analog pack: all 14 are there, start at a fair level, their presets work and they keep up");
+            {
+                int found = 0;
+                for (auto& info : kord::allPlugins())
+                {
+                    if (! info.id.startsWith ("analog_")) continue;
+                    ++found;
+                    auto p = make ("KORD:" + info.id);
+                    // A voice-like tone that swells, about -20 dB
+                    AudioBuffer<float> b (2, 96000);
+                    for (int i = 0; i < 96000; ++i)
+                    {
+                        auto t = (float) i / 48000.0f;
+                        float v = 0;
+                        for (int h = 1; h < 8; ++h) v += std::sin (MathConstants<float>::twoPi * 180.0f * (float) h * t) / (float) h;
+                        v *= 0.19f * (0.5f + 0.5f * std::sin (MathConstants<float>::twoPi * 2.5f * t));
+                        b.setSample (0, i, v); b.setSample (1, i, v);
+                    }
+                    auto in = rmsDb (b, 32000, 96000);
+                    auto t0 = Time::getMillisecondCounterHiRes();
+                    render (*p, b);
+                    auto load = (Time::getMillisecondCounterHiRes() - t0) / 2000.0 * 100.0;
+                    auto change = rmsDb (b, 32000, 96000) - in;
+                    logMessage (info.name + ": level " + String (change, 1) + " dB, " + String (load, 1) + "% of one core, " + String (p->factoryPresets().size()) + " presets");
+                    expect (std::abs (change) < 2.5f, info.name + " starts at a fair level: " + String (change, 1) + " dB");
+                    expect (p->factoryPresets().size() >= 3, info.name + " has presets");
+                    expect (load < 60.0, info.name + " keeps up: " + String (load, 1) + "%");
+                }
+                expectEquals (found, 14);
+                expectEquals (kord::analogPresetProblems().joinIntoString (", "), String(), "every preset can be read");
             }
 
             beginTest ("Autotune and Vocoder survive a feedback loop and broken input without stalling");
@@ -4464,6 +4612,681 @@ namespace mixchive
     //==========================================================================
     // Real recordings on Tracktion's virtual audio device (never a real interface). Every input
     // sample carries its own number, so a lost, repeated or misplaced sample shows up exactly.
+    struct ReelTests : public UnitTest
+    {
+        explicit ReelTests (te::Engine& e) : UnitTest ("Reel video", "Mixchive"), engine (e) {}
+        te::Engine& engine;
+        static File tone (const File& f, double seconds, double hz, double sr, double beat)
+        {
+            AudioBuffer<float> b (2, (int) (seconds * sr));
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                auto t = i / sr, e = std::exp (-std::fmod (t, beat) * 5.0);
+                for (int c = 0; c < 2; ++c) b.setSample (c, i, (float) (0.5 * e * std::sin (MathConstants<double>::twoPi * hz * t)));
+            }
+            f.getParentDirectory().createDirectory(); f.deleteFile();
+            WavAudioFormat wav;
+            std::unique_ptr<AudioFormatWriter> w (wav.createWriterFor (new FileOutputStream (f), sr, 2, 16, {}, 0));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            return f;
+        }
+
+        void runTest() override
+        {
+            auto dir = testDir().getChildFile ("Reel"); dir.deleteRecursively(); dir.createDirectory();
+            // KORD_REEL_OUT=<folder>: keep the pictures and the video, to look at.
+            auto keep = SystemStats::getEnvironmentVariable ("KORD_REEL_OUT", {});
+            auto png = [&] (const Image& img, const String& name)
+            {
+                if (keep.isEmpty()) return;
+                auto f = File (keep).getChildFile (name); f.deleteFile();
+                FileOutputStream os (f); PNGImageFormat().writeImageToStream (img, os);
+            };
+
+            beginTest ("The song is copied as you hear it: no muted tracks, clips in place, bars and lyrics");
+            PluginCatalog catalog (dir.getChildFile ("cat.xml"), dir.getChildFile ("res.xml"));
+            SessionController s (engine, catalog, dir.getChildFile ("Untitled"), true);
+            String e;
+            dir.getChildFile ("Night Drive").createDirectory();
+            expect (s.saveAs (dir.getChildFile ("Night Drive/Night Drive.kdp"), e), e);
+            s.setBpm (120.0);
+            s.setKey (5, true);
+            struct Part { const char* name; int colour; double hz, beat; std::vector<std::pair<double, double>> at; };
+            const Part parts[] = { { "Beat", theme::colours::blue, 90, 0.5, { { 0, 16 } } }, { "Main Vocal", theme::colours::red, 330, 0.75, { { 2, 4 }, { 7, 5 } } },
+                                   { "Double", theme::colours::orange, 440, 1.0, { { 7, 3 } } }, { "Adlib", theme::colours::purple, 660, 0.4, { { 5, 1.5 }, { 10, 2 } } },
+                                   { "Muted", theme::colours::green, 500, 0.5, { { 0, 16 } } } };
+            te::AudioTrack* muted = nullptr;
+            for (auto& p : parts)
+            {
+                auto* t = s.addTrack (p.name);
+                t->setColour (theme::trackPalette()[p.colour]);
+                for (auto& [at, len] : p.at)
+                    expect (s.addAudioFile (tone (dir.getChildFile (String (p.name) + String (at) + ".wav"), len, p.hz, 44100.0, p.beat), t, at, e), e);
+                muted = t;
+            }
+            muted->setMute (true);
+            s.setLyrics ("City lights are calling\nI keep driving through the night");
+            s.pinLyricLine (0, 2.0);
+            s.pinLyricLine (1, 7.0);
+
+            auto song = std::make_shared<reel::Song> (reel::songFrom (s));
+            for (auto& l : song->lanes) for (auto& c : l.clips) c.peaks = reel::readPeaks (c.file);
+            reel::fitWaves (*song);
+            expectWithinAbsoluteError (song->lanes[0].zoom, 1.9f, 0.1f);   // recorded at -6 dB
+            StringArray names; for (auto& l : song->lanes) names.add (l.name);
+            expectEquals (names.joinIntoString ("|"), String ("Beat|Main Vocal|Double|Adlib"));
+            expectEquals (song->positionAt (0.0), String ("1.1"));
+            expectEquals (song->positionAt (3.6), String ("2.4"));
+            expectEquals (song->positionAt (8.0), String ("5.1"));
+            expectEquals (song->lyricAt (1.0), String());
+            expectEquals (song->lyricAt (3.0), String ("City lights are calling"));
+            expectEquals (song->lyricAt (7.0), String ("I keep driving through the night"));
+            expect (song->levelAt (0.02) > 0.3f && song->levelAt (0.45) < 0.2f, "the level follows the beat: " + String (song->levelAt (0.02)) + " / " + String (song->levelAt (0.45)));
+
+            beginTest ("A beat stretched to the session's tempo is drawn at its new speed");
+            {
+                te::Clip::Ptr beat;
+                for (auto* t : s.getTracks()) if (t->getName() == "Beat") beat = t->getClips()[0];
+                expect (beat != nullptr);
+                if (beat != nullptr)
+                {
+                    s.setClipTempo ({ beat }, true, 100.0);
+                    auto stretched = reel::songFrom (s);
+                    expectWithinAbsoluteError (stretched.lanes[0].clips[0].speed, 1.2, 0.001);
+                    s.setClipTempo ({ beat }, false, 100.0);
+                }
+            }
+
+            beginTest ("Frames: the playhead is where it should be, scrolling or standing still");
+            reel::Options o;
+            expect (o.full && ! o.tint, "KORD full screen on a plain background is the default");
+            o.full = false; o.tint = true;
+            o.start = 2; o.end = 6; o.title = "Night Drive"; o.artist = "KORD test";
+            Image img (Image::ARGB, reel::width, reel::height, true, SoftwareImageType());
+            auto drawAt = [&] (double t) { Graphics g (img); reel::draw (g, reel::makeScene (song, o), t); };
+            // The playhead's column is white all the way down, also between the tracks.
+            auto playheadX = [&]
+            {
+                const Image::BitmapData b (img, Image::BitmapData::readOnly);
+                for (int x = 30; x < reel::width - 30; ++x)
+                {
+                    auto white = true;
+                    for (int y = 700; y < 1200 && white; y += 7) white = b.getPixelColour (x, y).getPerceivedBrightness() > 0.97f;
+                    if (white) return x;
+                }
+                return -1;
+            };
+            const double inner = reel::width - 56;
+            for (auto t : { 2.0, 4.0, 6.0 })
+            {
+                o.follow = true;  drawAt (t); expectWithinAbsoluteError ((double) playheadX(), 28 + inner * 0.38, 4.0);
+                png (img, "scroll " + String (t, 0) + ".png");
+            }
+            o.follow = false;
+            for (auto t : { 3.0, 5.0 }) { drawAt (t); expectWithinAbsoluteError ((double) playheadX(), 28 + inner * (t - 2.0) / 4.0, 4.0); }
+            o.start = 0; o.end = 16; drawAt (8.0); png (img, "whole.png");
+            {
+                auto t0 = Time::getMillisecondCounterHiRes();
+                o.follow = true;
+                for (int i = 0; i < 20; ++i) drawAt (6.0 + i / 30.0);
+                logMessage ("One frame takes " + String ((Time::getMillisecondCounterHiRes() - t0) / 20.0, 1) + " ms to draw");
+            }
+            beginTest ("KORD can fill the whole picture, and the background colour can go");
+            {
+                auto f = o; f.start = 2; f.end = 6; f.follow = false; f.tint = false; f.full = true;
+                auto drawFull = [&] (double t) { Graphics g (img); reel::draw (g, reel::makeScene (song, f), t); };
+                drawFull (4.0);
+                expectWithinAbsoluteError ((double) playheadX(), reel::headsWidth + (reel::width - reel::headsWidth) * 0.5, 4.0);
+                auto withExtras = img.createCopy();
+                f.logo = f.header = f.lyrics = f.wave = false; drawFull (4.0);
+                auto same = true;
+                for (int y = 0; y < reel::height && same; y += 3) for (int x = 0; x < reel::width; x += 3) same = same && img.getPixelAt (x, y) == withExtras.getPixelAt (x, y);
+                expect (same, "full screen is only the playlist, whatever the extras say");
+                f.names = false; drawFull (4.0);
+                expectWithinAbsoluteError ((double) playheadX(), reel::width * 0.5, 4.0);   // no track list either
+                f.logo = f.header = f.lyrics = f.wave = f.names = true;
+                expect (img.getPixelAt (3, 500) != theme::bg.withAlpha (1.0f) && img.getPixelAt (reel::width - 3, 500) != theme::bg.withAlpha (1.0f), "edge to edge");
+                f.follow = true; f.start = 0; f.end = 16;
+                drawFull (8.0); png (img, "full.png");
+                f.full = false; drawFull (8.0); png (img, "plain.png");
+                expect (img.getPixelAt (5, 5) == theme::bg.withAlpha (1.0f));
+                f.tint = true; drawFull (8.0);
+                expect (img.getPixelAt (5, 5) != theme::bg.withAlpha (1.0f));
+            }
+            beginTest ("Cropped tracks are not in the picture, and the rest fills it");
+            {
+                reel::Options c; c.start = 2; c.end = 12;
+                auto shownNames = [&] (const reel::Options& opt)
+                {
+                    StringArray n; for (auto* l : reel::makeScene (song, opt).lanes()) n.add (l->name);
+                    return n.joinIntoString ("|");
+                };
+                expectEquals (shownNames (c), String ("Beat|Main Vocal|Double|Adlib"));
+                expect (! reel::makeScene (song, c).cropped());
+                auto level = reel::makeScene (song, c).levelAt (7.02);
+                c.hidden = { song->lanes[0].id, song->lanes[2].id };
+                expectEquals (shownNames (c), String ("Main Vocal|Adlib"));
+                expectEquals (reel::makeScene (song, c).levelAt (7.02), level);   // still heard
+                auto last = reel::laneInFull (reel::makeScene (song, c), 1);
+                expectWithinAbsoluteError (last.getBottom(), (float) reel::height, 0.5f);
+                auto lookAt = [&] (const String& name) { { Graphics g (img); reel::draw (g, reel::makeScene (song, c), 8.0); } png (img, name); };
+                lookAt ("crop two.png");
+                c.hidden.insert (song->lanes[3].id); lookAt ("crop one.png");
+                c.full = false; lookAt ("crop song.png");
+                for (auto& l : song->lanes) c.hidden.insert (l.id);
+                lookAt ("crop none.png");   // doesn't break
+            }
+            for (auto header : { false, true })   // odd cases don't break it
+            {
+                reel::Options odd = o; odd.header = odd.names = odd.wave = odd.lyrics = odd.logo = odd.full = header; odd.barsInView = header ? 16 : 1; odd.start = 15.9; odd.end = 40;
+                Graphics g (img);
+                reel::draw (g, reel::makeScene (song, odd), 39.0);
+                reel::draw (g, reel::makeScene (std::make_shared<reel::Song>(), odd), 0.0);
+            }
+
+            beginTest ("The sound is cut and resampled without moving");
+            {
+                AudioBuffer<float> click (2, 44100); click.clear();
+                click.setSample (0, 22050, 0.9f); click.setSample (1, 22050, 0.9f);
+                auto f = dir.getChildFile ("click.wav");
+                {
+                    WavAudioFormat wav; std::unique_ptr<AudioFormatWriter> w (wav.createWriterFor (new FileOutputStream (f), 44100.0, 2, 24, {}, 0));
+                    w->writeFromAudioSampleBuffer (click, 0, 44100);
+                }
+                AudioBuffer<float> out;
+                expect (reel::loadSound (f, 1.0, false, out));
+                expectEquals (out.getNumSamples(), 48000);
+                int at = 0; for (int i = 0; i < 48000; ++i) if (std::abs (out.getSample (0, i)) > std::abs (out.getSample (0, at))) at = i;
+                expectWithinAbsoluteError (at, 24000, 2);
+            }
+
+            beginTest ("A whole video: 1080 x 1920, right length, with sound");
+            {
+                o = {}; o.start = 1.0; o.end = keep.isEmpty() ? 3.0 : 11.0; o.full = false; o.title = "Night Drive"; o.artist = "KORD test";
+                auto wav = dir.getChildFile ("part.wav"), mp4 = dir.getChildFile ("reel.mp4");
+                expect (s.renderPart (wav, { te::TimePosition::fromSeconds (o.start), te::TimePosition::fromSeconds (o.end) }), "the part is mixed");
+                float last = 0;
+                auto t0 = Time::getMillisecondCounterHiRes();
+                auto ok = reel::write (reel::makeScene (song, o), wav, mp4, [&] (float p) { last = p; return true; }, e);
+                auto took = (Time::getMillisecondCounterHiRes() - t0) / 1000.0;
+                if (! ok && e.contains ("Media Feature Pack")) logMessage ("Not checked: " + e);
+                else
+                {
+                    expect (ok, e);
+                    expectEquals (last, 1.0f);
+                    auto info = readVideoInfo (mp4, 1.0);
+                    logMessage ("Made " + String (o.seconds(), 0) + " s of video in " + String (took, 1) + " s: " + String (info.width) + "x" + String (info.height) + ", " + String (info.fps, 2)
+                                + " fps, " + String (info.seconds, 2) + " s, sound " + String (info.audioSeconds, 2) + " s, " + String (mp4.getSize() / 1000) + " kB");
+                    expectEquals (info.width, 1080); expectEquals (info.height, 1920);
+                    expectWithinAbsoluteError (info.fps, 30.0, 0.1);
+                    expectWithinAbsoluteError (info.seconds, o.seconds(), 0.1);
+                    expectWithinAbsoluteError (info.audioSeconds, o.seconds(), 0.1);
+                    if (info.frame.isValid())   // the same picture comes back out
+                    {
+                        png (info.frame, "from the video.png");
+                        auto scene = reel::makeScene (song, o);
+                        { Graphics g (img); reel::draw (g, scene, 2.0); }
+                        double diff = 0; int n = 0;
+                        for (int y = 5; y < 300; y += 13) for (int x = 5; x < 1080; x += 11)
+                        {
+                            auto a = img.getPixelAt (x, y), b = info.frame.getPixelAt (x, y);
+                            diff += std::abs (a.getRed() - b.getRed()) + std::abs (a.getGreen() - b.getGreen()) + std::abs (a.getBlue() - b.getBlue()); n += 3;
+                        }
+                        logMessage ("Average colour difference " + String (diff / n, 2) + " of 255");
+                        expect (diff / n < 6.0, "the video looks like the preview");
+                    }
+                    if (keep.isNotEmpty()) mp4.copyFileTo (File (keep).getChildFile ("reel.mp4"));
+                }
+
+                beginTest ("Stopping leaves no half video behind");
+                auto half = dir.getChildFile ("half.mp4");
+                expect (! reel::write (reel::makeScene (song, o), wav, half, [] (float) { return false; }, e));
+                expect (! half.existsAsFile());
+            }
+
+           #if JUCE_MAC
+            beginTest ("Camera: a take comes back picture by picture, in time with the song, beside or in the playlist");
+            reel::Take filmed { dir.getChildFile ("Take 1.mp4"), 1.5, 0 };
+            {
+                // Made-up footage with uneven times, like a real camera. The left half gets redder every second; the right is green.
+                auto writer = TakeWriter::create (filmed.file, 1280, 720);
+                expect (writer != nullptr);
+                auto shade = [] (double t) { return (uint8) (40 + 25 * (int) t); };
+                Random random (7);
+                for (double t = 0; t < 7.98; t += 1.0 / 30.0)
+                {
+                    auto at = t + random.nextDouble() * 0.008;
+                    Image img2 (Image::ARGB, 1280, 720, true, SoftwareImageType());
+                    { Graphics g (img2); g.fillAll (Colour (shade (at), (uint8) 0, (uint8) 0)); g.setColour (Colour (0xff20a040)); g.fillRect (640, 0, 640, 720); }
+                    writer->add (img2, 5000.0 + at);
+                    Thread::sleep (2);
+                }
+                auto footage = writer->finish();
+                expect (footage.has_value());
+                filmed.length = footage ? footage->last - footage->first : 0.0;
+                expectWithinAbsoluteError (filmed.length, 7.97, 0.05);
+
+                auto r = TakeReader::open (filmed.file);
+                expect (r != nullptr);
+                if (r != nullptr)
+                {
+                    auto redAt = [&] (double t) { auto i = r->at (t); return i.isValid() ? (int) i.getPixelAt (200, 300).getRed() : -1; };
+                    for (auto t : { 0.0, 0.5, 1.5, 2.5, 6.5, 3.5, 0.5, 7.5 })   // on, a jump, and back
+                        expectWithinAbsoluteError (redAt (t), (int) shade (t), 6, "at " + String (t));
+                    expectWithinAbsoluteError (redAt (0.9), (int) shade (0.9), 6); expectWithinAbsoluteError (redAt (1.1), (int) shade (1.1), 6);
+                    expectWithinAbsoluteError (redAt (-3.0), (int) shade (0), 6);    // outside it: the first or last picture
+                    expectWithinAbsoluteError (redAt (99.0), (int) shade (7.9), 6);
+                }
+
+                o = {}; o.start = 2.0; o.end = 5.0; o.mirror = false; o.camera = reel::CameraPlace::beside;
+                auto wav = dir.getChildFile ("cam.wav"), mp4 = dir.getChildFile ("cam.mp4");
+                expect (s.renderPart (wav, { te::TimePosition::fromSeconds (o.start), te::TimePosition::fromSeconds (o.end) }));
+                auto scene = reel::makeScene (song, o);
+                scene.take = filmed;
+                expect (reel::write (scene, wav, mp4, {}, e), e);
+                // Video time 1.0 is song 3.0, which is 1.5 into the take: the second shade. At 2.0 it's the third.
+                expectWithinAbsoluteError ((int) readVideoInfo (mp4, 1.0).frame.getPixelAt (300, 400).getRed(), (int) shade (1.5), 8);
+                auto later = readVideoInfo (mp4, 2.0).frame;
+                expectWithinAbsoluteError ((int) later.getPixelAt (300, 400).getRed(), (int) shade (2.5), 8);
+                expect (later.getPixelAt (800, 400).getGreen() > 120, "not mirrored: green is on the right");
+                scene.options.mirror = true;
+                expect (reel::write (scene, wav, mp4, {}, e), e);
+                expect (readVideoInfo (mp4, 2.0).frame.getPixelAt (300, 400).getGreen() > 120, "mirrored: green is on the left");
+
+                scene.take.file = dir.getChildFile ("gone.mp4");
+                expect (! reel::write (scene, wav, mp4, {}, e) && ! mp4.existsAsFile(), "a missing take is an error, not an empty video");
+                o.title = "Night Drive"; o.artist = "KORD test"; o.end = 9.0;
+                auto look = [&] (bool fullScreen, reel::CameraPlace place, const String& name)
+                {
+                    o.full = fullScreen; o.camera = place;
+                    { Graphics g (img); reel::draw (g, reel::makeScene (song, o), 6.0, r != nullptr ? r->at (4.5) : Image()); }
+                    png (img, name);
+                };
+                look (true, reel::CameraPlace::onTop, "cam corner.png");
+                look (true, reel::CameraPlace::beside, "cam half.png");
+                look (false, reel::CameraPlace::onTop, "cam song corner.png");
+                look (false, reel::CameraPlace::beside, "cam song half.png");
+                o.camBelow = true; look (true, reel::CameraPlace::beside, "cam below.png"); o.camBelow = false;
+            }
+           #else
+            reel::Take filmed;
+           #endif
+
+            beginTest ("The window opens on this song");
+            {
+                ScanCoordinator scanner (catalog);
+                AcceptanceRunner acceptance (catalog);
+                AppContext ctx { engine, catalog, s, scanner, acceptance, [] (const String&) {}, {}, {}, {}, {} };
+                o.end = 13.0; o.full = true; o.tint = false;
+               #if JUCE_MAC
+                o.camera = reel::CameraPlace::onTop;
+               #endif
+                {
+                    // Drag the camera around in the preview
+                    reel::Options d; d.start = 0; d.end = 8; d.camera = reel::CameraPlace::onTop;
+                    auto was = reel::cameraOnTop (d);
+                    auto now = reel::cameraOnTop (dragInReelPreview (ctx, d, was.getCentre(), was.getCentre().translated (-300, 500)));
+                    expectWithinAbsoluteError (now.getX(), was.getX() - 300.0f, 3.0f); expectWithinAbsoluteError (now.getY(), was.getY() + 500.0f, 3.0f);
+                    expectWithinAbsoluteError (now.getWidth(), was.getWidth(), 0.5f);
+                    now = reel::cameraOnTop (dragInReelPreview (ctx, d, was.getCentre(), { 5000, 5000 }));
+                    expect (Rectangle<float> (0, 0, reel::width, reel::height).contains (now), "it stays in the picture");
+                    now = reel::cameraOnTop (dragInReelPreview (ctx, d, was.getBottomRight(), was.getBottomRight().translated (-90, -120)));
+                    expectWithinAbsoluteError (now.getWidth(), was.getWidth() - 90.0f, 3.0f);
+                    expectWithinAbsoluteError (now.getX(), was.getX(), 1.0f); expectWithinAbsoluteError (now.getY(), was.getY(), 1.0f);
+                    d.camera = reel::CameraPlace::beside;
+                    expect (dragInReelPreview (ctx, d, { 500, 300 }, { 500, 1500 }).camBelow && ! dragInReelPreview (ctx, d, { 500, 300 }, { 700, 500 }).camBelow);
+                }
+                {
+                    // Crop in the preview: click tracks, drag over them, drag the edges
+                    reel::Options d; d.start = 0; d.end = 16;
+                    auto all = reel::makeScene (std::make_shared<reel::Song> (reel::songFrom (s)), d);
+                    auto lanes = all.lanes();
+                    expectEquals ((int) lanes.size(), 4);
+                    auto id = [&] (int i) { return lanes[(size_t) i]->id; };
+                    auto in = [&] (int i) { return reel::laneInFull (all, i).getCentre().translated (300, 0); };
+                    auto edge = [&] (int i) { return Point<float> (540, reel::laneInFull (all, i).getY()); };
+                    auto bottom = Point<float> (540, reel::laneInFull (all, 3).getBottom());
+                    using Ids = std::set<uint64>;
+                    expect (dragInReelPreview (ctx, d, in (1), in (1), true).hidden == Ids { id (1) }, "a click leaves a track out");
+                    expect (dragInReelPreview (ctx, d, in (1), in (3), true).hidden == Ids { id (1), id (2), id (3) }, "a drag leaves out more");
+                    expect (dragInReelPreview (ctx, d, edge (0), edge (2), true).hidden == Ids { id (0), id (1) }, "the top edge");
+                    expect (dragInReelPreview (ctx, d, bottom, edge (3), true).hidden == Ids { id (3) }, "the bottom edge");
+                    expectEquals ((int) dragInReelPreview (ctx, d, edge (0), { 540, 1900 }, true).hidden.size(), 3);   // one always stays
+                    d.hidden = { id (0), id (1), id (2) };
+                    expect (dragInReelPreview (ctx, d, in (3), in (3), true).hidden == d.hidden, "the last one can't go");
+                    expect (dragInReelPreview (ctx, d, in (0), in (0), true).hidden == Ids { id (1), id (2) }, "a click brings it back");
+                    d.hidden = { id (0), id (1) };
+                    expect (dragInReelPreview (ctx, d, edge (2), edge (1), true).hidden == Ids { id (0) }, "the edge brings it back");
+                    expect (dragInReelPreview (ctx, d, in (0), in (3), false).hidden == d.hidden, "only while cropping");
+                    d.title = "Night Drive"; d.hidden = { id (0), id (2) };
+                    png (renderReelWindow (ctx, d, {}, true), "window crop.png");
+                    png (renderReelWindow (ctx, d), "window cropped.png");
+                }
+                auto shot = renderReelWindow (ctx, o, filmed);
+                expect (shot.getWidth() == 1500 && shot.getHeight() == 1233);
+                png (shot, "window.png");
+
+                beginTest ("Make the video puts it in Captures, next to the session, and never over an older one");
+                o.start = 4; o.end = 7; o.title = "Night / Drive"; o.fps = 60;
+                auto first = makeReelNow (ctx, o, filmed);
+                if (first == File()) logMessage ("No video here (see above)");
+               #if JUCE_MAC
+                expect (first.existsAsFile());
+               #endif
+                if (first.existsAsFile())
+                {
+                    expectEquals (first.getParentDirectory().getFullPathName(), dir.getChildFile ("Night Drive/Captures").getFullPathName());
+                    auto info = readVideoInfo (first);
+                    expectWithinAbsoluteError (info.fps, 60.0, 0.2);
+                    expectWithinAbsoluteError (info.seconds, 3.0, 0.1);
+                    auto second = makeReelNow (ctx, o, filmed);
+                    expect (second.existsAsFile() && second != first && first.existsAsFile());
+                }
+            }
+        }
+    };
+    // Phones, apps and websites often save a QuickTime file and call it .m4a
+    struct M4aTests : public UnitTest
+    {
+        explicit M4aTests (te::Engine& e) : UnitTest ("M4a import", "Mixchive"), engine (e) {}
+        te::Engine& engine;
+        void runTest() override
+        {
+           #if JUCE_MAC
+            beginTest ("An .m4a is read, imported and heard, also when it's QuickTime inside");
+            auto dir = testDir().getChildFile ("M4a"); dir.deleteRecursively(); dir.createDirectory();
+            auto wav = ReelTests::tone (dir.getChildFile ("Lead Vox.wav"), 6.0, 330.0, 44100.0, 0.5);
+            auto run = [&] (const StringArray& args) { ChildProcess p; expect (p.start (args) && p.waitForProcessToFinish (60000) && p.getExitCode() == 0, args.joinIntoString (" ")); };
+            auto plain = dir.getChildFile ("Plain.m4a"), mov = dir.getChildFile ("Quick.mov"), quick = dir.getChildFile ("Quick Time \xc3\xa9.m4a");
+            run ({ "/usr/bin/afconvert", "-f", "m4af", "-d", "aac", wav.getFullPathName(), plain.getFullPathName() });
+            run ({ "/usr/bin/avconvert", "--preset", "PresetPassthrough", "--source", plain.getFullPathName(), "--output", mov.getFullPathName() });
+            expect (mov.moveFileTo (quick));
+            {
+                MemoryBlock head; FileInputStream (quick).readIntoMemoryBlock (head, 12);
+                // Its edit list starts at 0, which says nothing about the silence; with a start in it, it does.
+                expectEquals ((int) mixchive::readMediaTrim (quick).length, 0, "no start given: nothing is cut");
+                MemoryBlock bytes;
+                expect (quick.loadFileAsData (bytes));
+                auto* d = static_cast<char*> (bytes.getData());
+                auto at = std::string_view (d, bytes.getSize()).find ("elst");
+                expect (at != std::string_view::npos);
+                if (at != std::string_view::npos)
+                {
+                    d[at + 18] = 0x08; d[at + 19] = 0x40;   // the first edit's start: 2112
+                    auto edited = dir.getChildFile ("Edited.mov");
+                    edited.replaceWithData (d, bytes.getSize());
+                    auto trim = mixchive::readMediaTrim (edited);
+                    expectEquals ((int) trim.start, 2112, "the edit list's start is read");
+                    expect (std::abs (trim.length - 264600) < 64, "and its length: " + String (trim.length));
+                }
+                expect (head.getSize() == 12 && std::memcmp (static_cast<const char*> (head.getData()) + 8, "qt  ", 4) == 0, "it really is QuickTime");
+            }
+
+            PluginCatalog catalog (dir.getChildFile ("cat.xml"), dir.getChildFile ("res.xml"));
+            for (auto& f : { plain, quick })
+            {
+                stems::FileInfo info;
+                info.file = f;
+                stems::analyse (info);
+                expect (info.readable, f.getFileName());
+                expectWithinAbsoluteError (info.seconds, 6.0, 0.1);
+                expectWithinAbsoluteError (info.peakDb, -6.0f, 1.0f);
+
+                SessionController s (engine, catalog, dir.getChildFile ("Untitled"), true);
+                String e;
+                auto* t = s.addTrack ("Vocal");
+                expect (s.addAudioFile (f, t, 1.0, e), e);
+                expectEquals (t->getClips().size(), 1);
+                auto out = dir.getChildFile (f.getFileNameWithoutExtension() + " mix.wav");
+                expect (s.renderPart (out, { te::TimePosition::fromSeconds (2.0), te::TimePosition::fromSeconds (5.0) }));
+                AudioBuffer<float> heard;
+                expect (reel::loadSound (out, 3.0, false, heard));
+                expect (heard.getMagnitude (0, heard.getNumSamples()) > 0.2f, f.getFileName() + " is heard: " + String (heard.getMagnitude (0, heard.getNumSamples())));
+            }
+
+            // KORD_M4A=<folder>: files of your own to check
+            if (auto own = SystemStats::getEnvironmentVariable ("KORD_M4A", {}); own.isNotEmpty())
+                for (auto& f : File (own).findChildFiles (File::findFiles, false, "*.m4a"))
+                {
+                    stems::FileInfo info;
+                    info.file = f;
+                    stems::analyse (info);
+                    logMessage ("Own file: " + String (info.readable ? "reads" : "FAILS") + ", " + String (info.seconds, 1) + " s, peak " + String (info.peakDb, 1) + " dB");
+                    expect (info.readable && info.peakDb > -60.0f);
+                }
+           #endif
+        }
+    };
+    struct MixerAndBounceTests : public UnitTest
+    {
+        explicit MixerAndBounceTests (te::Engine& e) : UnitTest ("Mixer and bounce", "Mixchive"), engine (e) {}
+        te::Engine& engine;
+
+        static std::unique_ptr<AudioFormatReader> open (const File& f)
+        {
+            AudioFormatManager fm;
+            fm.registerBasicFormats();
+            return std::unique_ptr<AudioFormatReader> (fm.createReaderFor (f));
+        }
+
+        static float level (const File& f)   // RMS of 1 s from 1 s in
+        {
+            auto r = open (f);
+            if (r == nullptr) return -1.0f;
+            AudioBuffer<float> b (2, (int) r->sampleRate);
+            b.clear();
+            r->read (&b, 0, b.getNumSamples(), (int64) r->sampleRate, true, true);
+            return b.getRMSLevel (0, 0, b.getNumSamples());
+        }
+
+        void runTest() override
+        {
+            auto dir = testDir().getChildFile ("Mixer"); dir.deleteRecursively(); dir.createDirectory();
+            PluginCatalog catalog (dir.getChildFile ("cat.xml"), dir.getChildFile ("res.xml"));
+            auto wav = ReelTests::tone (dir.getChildFile ("Vox.wav"), 4.0, 330.0, 44100.0, 0.1);
+            String e;
+
+            beginTest ("REC stays away from a session it was removed from, and comes back when asked");
+            {
+                SessionController s (engine, catalog, dir.getChildFile ("Untitled"), true);
+                if (s.getRecTrack() == nullptr) s.addRecTrack();
+                s.deleteTrack (s.getRecTrack());
+                expect (s.getRecTrack() == nullptr);
+                auto f = dir.getChildFile ("No REC.kdp");
+                expect (s.saveAs (f, e), e);
+                f = s.getFile();
+                expect (s.openSession (f, e), e);
+                expect (s.getRecTrack() == nullptr, "still gone after opening it again");
+                expect (s.addRecTrack() != nullptr);
+                expect (s.save (e), e);
+                expect (s.openSession (f, e), e);
+                expect (s.getRecTrack() != nullptr, "and it stays once it's back");
+            }
+
+            beginTest ("A stem import into a new session has no REC, unless you ask for it");
+            for (auto want : { false, true })
+            {
+                SessionController s (engine, catalog, dir.getChildFile (want ? "Import A" : "Import B"));
+                expect (s.getRecTrack() != nullptr, "the vocal template has one");
+                stems::FileInfo info;
+                info.file = wav;
+                stems::analyse (info);
+                info.role = stems::Role::leadVocal;
+                stems::Options o;
+                o.newSession = true; o.vocalChain = o.sends = o.tempoAndKey = false; o.recTrack = want;
+                auto finished = std::make_shared<bool> (false);
+                stems::runImport (s, catalog, { info }, o, [] (const String&) {}, [finished] (const String&) { *finished = true; });
+                for (int i = 0; i < 400 && ! *finished; ++i) MessageManager::getInstance()->runDispatchLoopUntil (20);
+                expect (*finished);
+                expect ((s.getRecTrack() != nullptr) == want);
+                int clips = 0;
+                for (auto* t : s.getTracks()) clips += t->getClips().size();
+                expectEquals (clips, 1);
+            }
+
+            SessionController s (engine, catalog, dir.getChildFile ("Untitled2"), true);
+            auto* vox = s.addTrack ("Vox");
+            expect (s.addAudioFile (wav, vox, 0.0, e), e);
+            auto* rev = s.addReturn ("REVERB", nullptr);
+            auto* del = s.addReturn ("DELAY", nullptr);
+            auto rb = s.returnBusFor (*rev), db = s.returnBusFor (*del);
+            s.addSend (vox, rb, -90.0f);
+            s.addSend (vox, db, 0.0f);
+            auto* other = s.addTrack ("Other");
+            s.addSend (other, rb); s.addSend (other, db);
+            auto order = [&] (te::Track* t) { StringArray n; for (auto* x : s.getSends (t)) n.add (s.busName (x->getBusNumber())); return n.joinIntoString (">"); };
+            auto mix = [&] { SessionController::BounceOptions o; auto r = s.bounce (o, {}); return r.files.isEmpty() ? -1.0f : level (File (r.files[0])); };
+
+            beginTest ("Swapping the sends changes what plays into what");
+            {
+                expectEquals (order (vox), String ("REVERB>DELAY"));
+                auto side = mix();   // the vocal, plus itself through DELAY
+                s.putSendBefore (*vox, *s.getSends (vox)[1], *s.getSends (vox)[0]);
+                expectEquals (order (vox), String ("DELAY>REVERB"));
+                expectEquals (order (other), String ("DELAY>REVERB"), "shown the same everywhere");
+                expect (s.returnFeeds (db, rb) && ! s.returnFeeds (rb, db));
+                expectWithinAbsoluteError (s.getSends (del)[0]->getGainDb(), -12.0f, 0.1f);
+                s.getSends (del)[0]->setGainDb (0.0f);
+                auto delayFirst = mix();   // DELAY now also goes through REVERB: once more
+                expectWithinAbsoluteError (delayFirst / side, 1.5f, 0.03f);
+                expect (s.addSend (rev, db) == nullptr && s.addSend (rev, rb) == nullptr, "a feedback loop is refused");
+
+                s.putSendBefore (*vox, *s.getSends (vox)[1], *s.getSends (vox)[0]);
+                expectEquals (order (vox), String ("REVERB>DELAY"));
+                expect (s.returnFeeds (rb, db) && ! s.returnFeeds (db, rb));
+                expectWithinAbsoluteError (mix() / side, 1.0f, 0.02f);   // nothing goes into REVERB, so nothing extra comes out
+                s.undoSteps (1);
+                expectEquals (order (vox), String ("DELAY>REVERB"));
+                expect (s.returnFeeds (db, rb) && ! s.returnFeeds (rb, db), "one undo step");
+                s.separateSends (rb, db);
+                expect (! s.returnFeeds (db, rb) && ! s.returnFeeds (rb, db));
+                expectWithinAbsoluteError (mix() / side, 1.0f, 0.02f);
+            }
+
+            beginTest ("BYP switches a channel's plugins off, and back to how they were");
+            {
+                using C = SessionController::ChainState;
+                expect (s.chainState (vox) == C::empty && s.toggleChain (vox) == 0);
+                te::Plugin::Array ps;
+                for (int i = 0; i < 3; ++i)
+                {
+                    auto p = s.getEdit().getPluginCache().createNewPlugin (te::CompressorPlugin::xmlTypeName, {});
+                    vox->pluginList.insertPlugin (p, i, nullptr);
+                    ps.add (p);
+                }
+                ps[1]->setEnabled (false);   // off already: it stays off
+                expect (s.toggleChain (vox) == 2 && s.chainState (vox) == C::off);
+                expect (s.toggleChain (vox) == 2 && s.chainState (vox) == C::on);
+                expect (ps[0]->isEnabled() && ! ps[1]->isEnabled() && ps[2]->isEnabled());
+                s.toggleChain (vox);
+                s.undoSteps (1);
+                expect (ps[0]->isEnabled() && ! ps[1]->isEnabled() && ps[2]->isEnabled(), "undo");
+                expectEquals (s.getSends (vox).size(), 2);
+            }
+
+            beginTest ("Bounce: your own name, several file types at once, sample rate");
+            {
+                using F = SessionController::BounceOptions::Format;
+                SessionController::BounceOptions o;
+                o.name = "My Song v1.2 / final";
+                o.format = F::wav16;
+                o.also = { F::aac256, F::wav32 };   // two WAVs would be the same file: the first counts
+                o.sampleRate = 48000.0;
+                auto r = s.bounce (o, {});
+                expect (r.problems.isEmpty(), r.problems.joinIntoString ("; "));
+                expectEquals (r.files.size(), 2);
+                auto name = File::createLegalFileName (o.name);
+                auto w = r.folder.getChildFile (name + ".wav"), m = r.folder.getChildFile (name + ".m4a");
+                expect (w.existsAsFile() && m.existsAsFile() && r.folder.getFileName().startsWith (name), r.files.joinIntoString (", "));
+                expectEquals (r.folder.getNumberOfChildFiles (File::findFiles), 2);
+                auto rw = open (w), rm = open (m);
+                expect (rw != nullptr && rm != nullptr, "both can be read");
+                if (rw != nullptr && rm != nullptr)
+                {
+                    expectEquals ((int) rw->bitsPerSample, 16);
+                    expectEquals (rw->sampleRate, 48000.0);
+                    expectWithinAbsoluteError ((double) rm->lengthInSamples / rm->sampleRate, (double) rw->lengthInSamples / rw->sampleRate, 0.1);
+                    expectWithinAbsoluteError (level (m) / level (w), 1.0f, 0.03f);
+                }
+
+                SessionController::BounceOptions only;
+                only.format = F::aac256;
+                auto a = s.bounce (only, {});
+                expect (a.files.size() == 1 && a.folder.getNumberOfChildFiles (File::findFiles) == 1, "no WAV left behind");
+                expect (File (a.files[0]).getFileName() == s.bounceName ({}) + " - Mix.m4a", a.files[0]);
+            }
+
+            beginTest ("The tour: every step highlights its own part, in every window size and toolbar layout");
+            {
+                PluginCatalog cat (dir.getChildFile ("tour-cat.xml"), dir.getChildFile ("tour-res.xml"));
+                expectEquals (MainComponent::tourProblems (engine, cat).joinIntoString ("; "), String());
+            }
+
+            beginTest ("An .m4a from a Mac: the sound is in the right place, also when jumping around in it");
+            {
+                auto f = dir.getChildFile (String::fromUTF8 ("Tone \xc3\xa9.m4a"));
+                {
+                    MemoryOutputStream data;
+                    expect (Base64::convertFromBase64 (data, toneM4aBase64));
+                    f.replaceWithData (data.getData(), data.getDataSize());
+                }
+                auto trim = mixchive::readMediaTrim (f);
+                expectEquals ((int) trim.start, 2112, "the encoder's silence at the start");
+                expectEquals ((int) trim.length, 35280, "the real length");
+                auto r = open (f);
+                expect (r != nullptr, "it opens");
+                if (r != nullptr)
+                {
+                    auto n = (int) r->lengthInSamples;
+                    AudioBuffer<float> all (1, n), part (1, 3000);
+                    r->read (&all, 0, n, 0, true, false);
+                    int first = 0;
+                    while (first < n && std::abs (all.getSample (0, first)) < 0.2f) ++first;
+                    logMessage ("m4a: " + String (n) + " samples, the tone starts at " + String (first) + " (made at 13230)");
+                    expectWithinAbsoluteError (n, 35280, 64);
+                    expectWithinAbsoluteError (first, 13230, 60);
+                    for (int at : { 20000, 14000, 26000, 0, 12500 })
+                    {
+                        part.clear();
+                        r->read (&part, 0, 3000, at, true, false);
+                        float worst = 0;
+                        for (int i = 0; i < 3000; ++i) worst = jmax (worst, std::abs (part.getSample (0, i) - all.getSample (0, at + i)));
+                        expect (worst < 0.01f, "from " + String (at) + ": off by " + String (worst));
+                    }
+                }
+                stems::FileInfo info;
+                info.file = f;
+                stems::analyse (info);
+                expect (info.readable && info.peakDb > -8.0f, "the stem importer reads it");
+                auto* t = s.addTrack ("M4A");
+                expect (s.addAudioFile (f, t, 0.0, e), e);
+            }
+
+            // KORD_MIX_OUT=<folder>: pictures of the mixer to look at
+            if (auto out = SystemStats::getEnvironmentVariable ("KORD_MIX_OUT", {}); out.isNotEmpty())
+            {
+                ScanCoordinator scanner (catalog);
+                AcceptanceRunner acceptance (catalog);
+                AppContext ctx { engine, catalog, s, scanner, acceptance, [] (const String&) {}, {}, {}, {}, {} };
+                s.putSendBefore (*vox, *s.getSends (vox)[1], *s.getSends (vox)[0]);
+                if (s.chainState (vox) == SessionController::ChainState::off) s.toggleChain (vox);
+                for (auto off : { false, true })
+                {
+                    if (off) s.toggleChain (vox);
+                    MixPanel panel (ctx, 10);
+                    panel.setSize (900, 720);
+                    auto img = panel.createComponentSnapshot (panel.getLocalBounds(), true, 1.5f);
+                    auto png = File (out).getChildFile (off ? "mix byp.png" : "mix.png");
+                    png.deleteFile();
+                    FileOutputStream os (png);
+                    PNGImageFormat().writeImageToStream (img, os);
+                }
+                auto stemsFolder = dir.getChildFile ("Stems"); stemsFolder.createDirectory();
+                wav.copyFileTo (stemsFolder.getChildFile ("Lead Vox.wav"));
+                writeStemImportPreview (ctx, File (out).getChildFile ("stems.png"), stemsFolder);
+            }
+        }
+    };
     struct RecordingTests : public UnitTest
     {
         explicit RecordingTests (te::Engine& e) : UnitTest ("Recording", "Mixchive"), engine (e) {}
@@ -5127,11 +5950,17 @@ namespace mixchive
         Array<UnitTest*> tests { &naming, &catalog, &roundTrip, &features, &structure, &pitchTests, &flImport, &stockPlugins };
         if (real)
             tests.add (&realPlugins);
+        ReelTests reelTests (engine);
+        M4aTests m4aTests (engine);
         RecordingTests recording (engine);   // last: it switches the engine to a virtual audio device
         tests.add (&recording);
 
         TrackingAndToolsTests trackingAndTools (engine);
         tests.insert (0, &trackingAndTools);
+        tests.insert (0, &reelTests);
+        tests.insert (0, &m4aTests);
+        MixerAndBounceTests mixerAndBounce (engine);
+        tests.insert (0, &mixerAndBounce);
 
         // MIXCHIVE_TEST_SKIP=<part of a name>: everything but that group.
         if (auto skip = SystemStats::getEnvironmentVariable ("MIXCHIVE_TEST_SKIP", {}); skip.isNotEmpty())

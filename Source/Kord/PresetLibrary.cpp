@@ -162,6 +162,12 @@ namespace kord::presets
                     { "Style: subtle, just the edges (100 ms)",  "speed=100 amount=80 humanize=40" },
                     { "Vocal: backing vocals tight (15 ms)",     "speed=15 amount=100 humanize=10" },
                     { "Recording: low latency (20 ms)",          "speed=20 amount=100 humanize=0 mode=1" },
+                    { "Style: tuned, but keeps your vibrato",    "speed=10 amount=100 held=30 vibrato=65" },
+                    { "Style: quick runs stay natural",          "speed=20 amount=100 runs=70" },
+                    { "Style: dead straight long notes",         "speed=20 amount=100 vibrato=-100" },
+                    { "Vocal: doubles, a touch deeper",          "speed=15 amount=100 formant=-1.5" },
+                    { "FX: deep voice, same notes",              "speed=20 formant=-5" },
+                    { "FX: small voice, same notes",             "speed=20 formant=5" },
                     { "FX: octave down",                         "speed=20 transpose=-12" },
                     { "FX: octave up",                           "speed=20 transpose=12" },
                 } },
@@ -237,7 +243,8 @@ namespace kord::presets
 
     StringArray keptParameters (const String& pluginId)
     {
-        if (pluginId == "autotune") return { "key", "scale" };
+        if (pluginId == "autotune") return { "key", "scale", "note0", "note1", "note2", "note3", "note4", "note5",
+                                                "note6", "note7", "note8", "note9", "note10", "note11" };
         if (pluginId == "vocoder")  return { "root" };
         return {};
     }

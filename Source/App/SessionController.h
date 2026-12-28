@@ -133,6 +133,8 @@ namespace mixchive
         bool routeToMaster (te::Track& track);                 // take it out of its bus, keep it next to it
         bool routeToBus (te::Track& track, te::FolderTrack& bus);
         bool renderMasterTo (const juce::File& wav)   { return renderTracks (getMixerTracks(), true, true, wav, 24); }   // whole song, as you hear it
+        // Part of the song, as you hear it, cut exactly at both ends (for a reel's sound).
+        bool renderPart (const juce::File& wav, te::TimeRange part)   { return renderTracks (te::getAllTracks (*edit), true, true, wav, 24, part, false); }
         juce::String outputNameFor (te::Track*);            // "LEAD VOCALS", "Master"...
         bool isCollapsed (te::Track&) const;
         void setCollapsed (te::Track&, bool);
@@ -225,7 +227,12 @@ namespace mixchive
         int returnBusFor (te::Track&);
         te::AudioTrack* addReturn (const juce::String& name, const juce::PluginDescription* effectOrNull);
         juce::Array<te::AuxSendPlugin*> getSends (te::Track*);
-        te::AuxSendPlugin* addSend (te::Track*, int bus, float dB = -12.0f);
+        te::AuxSendPlugin* addSend (te::Track*, int bus, float dB = -12.0f, bool newUndoStep = true);   // null if it would loop
+        // Sends in a row: one effect's return plays into the next one's (delay into reverb), on top of
+        // what the tracks send there themselves. Returns are shared, so this counts for every track.
+        bool returnFeeds (int fromBus, int toBus);
+        void putSendBefore (te::Track&, te::AuxSendPlugin& first, te::AuxSendPlugin& second);   // reorders, and first feeds second
+        void separateSends (int busA, int busB);   // side by side again
         juce::String busName (int bus);
 
         //== Insert trim + clip indicators (a GainStagePlugin before and after each insert) ==
@@ -307,7 +314,8 @@ namespace mixchive
         //== REC track: every take lands here first, live; then you send it to its track ==
         te::AudioTrack* getRecTrack();
         bool isRecTrack (te::Track&);
-        void ensureRecTrack();
+        void ensureRecTrack();      // on opening a session: REC is there, unless you removed it from this one
+        te::AudioTrack* addRecTrack();   // bring REC back (or the one that's there)
         te::LevelMeasurer* inputMeterFor (te::AudioTrack&);
         static juce::Array<juce::File> takeFiles (te::Clip&);      // loop-recording takes, in order
         te::Clip::Ptr sendClipTo (te::Clip&, te::AudioTrack& target);              // moves, keeps timing
@@ -413,12 +421,16 @@ namespace mixchive
         struct BounceOptions
         {
             bool mix = true, stemsMixed = false, stemsDry = false, busStems = false;
-            enum class Format { wav24, wav32, mp3_320, mp3_192, aac256 } format = Format::wav24;
+            enum class Format { wav24, wav32, mp3_320, mp3_192, aac256, wav16 } format = Format::wav24;
+            juce::Array<Format> also;   // more formats of the same render (one per file type)
+            juce::String name;          // the mix's file name without extension; empty: "<session> - Mix"
+            double sampleRate = 0;      // 0: the session's own
             te::TimeRange range;        // empty: the whole song. Else only this part (the ruler selection).
             bool ringOut = false;       // with a range: keep 3 s after it for reverb and delay tails
         };
         struct BounceResult { juce::File folder; juce::StringArray files, problems; };
         BounceResult bounce (const BounceOptions&, std::function<void (const juce::String&)> progress);
+        juce::String bounceName (te::TimeRange part);   // "My Song", or "My Song (bar 5-9)"
         static juce::File lameExecutable();     // bundled MP3 encoder, if built (scripts/build-lame.sh)
         std::function<void (const juce::String&)> onMessage;      // status messages from background work
         std::function<void()> onBeforeSessionChange;               // e.g. close pitch editor windows
@@ -482,6 +494,10 @@ namespace mixchive
         te::VolumeAndPanPlugin* volumeFor (te::Track* trackOrNull);
         juce::ReferenceCountedObjectPtr<te::LevelMeterPlugin> meterFor (te::Track* trackOrNull);
         void removePlugin (te::Plugin&);
+        enum class ChainState { empty, on, off };
+        ChainState chainState (te::Track* trackOrNull);
+        // Bypass every plugin on a channel, or bring back the ones that were on. Returns how many changed.
+        int toggleChain (te::Track* trackOrNull);
         int removeAllInserts (te::Track* trackOrNull);   // every plugin on the channel, one undo step; returns how many
 
         // Move or duplicate an insert (settings, trims, automation and sidechain included) to
@@ -530,9 +546,12 @@ namespace mixchive
         int pendingBuiltIn = -1;
         void stashUntitled();   // keep untitled work before a new session replaces it
         void placeRecTrack();
+        void createRecTrack();
+        bool returnReaches (int fromBus, int toBus);
+        void cutPaths (int fromBus, int toBus);
         void makeClipPathsAbsolute();
         bool renderTracks (const juce::Array<te::Track*>&, bool usePlugins, bool useMaster, const juce::File& dest, int bitDepth,
-                           te::TimeRange range = {}, bool ringOut = true);
+                           te::TimeRange range = {}, bool ringOut = true, double sampleRate = 0);
         te::WaveInputDevice* waveInputNamed (const juce::String&);
         juce::File renderTrackInserts (te::AudioTrack&, const juce::String& suffix, juce::String& error);
         void attachEdit (std::unique_ptr<te::Edit>);

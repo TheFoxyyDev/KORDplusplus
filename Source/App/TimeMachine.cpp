@@ -878,15 +878,20 @@ namespace mixchive
                 lowEnd.repaint();
 
                 // Let the status paint before the (blocking) render of this version.
+                // The render starts from a message, not from the timer itself: it keeps messages going,
+                // and a timer that hasn't returned yet would start it again and again (a crash).
                 Timer::callAfterDelay (30, [safe = SafePointer<TimeMachineComponent> (this), index]
                 {
-                    if (safe == nullptr) return;
-                    String error;
-                    if (auto le = safe->ctx.session.lowEndOfVersion (safe->lowEndJobs[index].second, safe->lowEndRange, error))
-                        safe->lowEnd.points.push_back ({ safe->lowEndJobs[index].first, *le });
-                    else
-                        safe->ctx.showMessage (error);
-                    safe->runNextLowEnd (index + 1);
+                    MessageManager::callAsync ([safe, index]
+                    {
+                        if (safe == nullptr || index >= safe->lowEndJobs.size()) return;
+                        String error;
+                        auto le = safe->ctx.session.lowEndOfVersion (safe->lowEndJobs[index].second, safe->lowEndRange, error);
+                        if (safe == nullptr) return;   // closed meanwhile
+                        if (le) safe->lowEnd.points.push_back ({ safe->lowEndJobs[index].first, *le });
+                        else    safe->ctx.showMessage (error);
+                        safe->runNextLowEnd (index + 1);
+                    });
                 });
             }
 

@@ -7,7 +7,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
     set(CMAKE_OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}" CACHE STRING "" FORCE)
 endif()
 
-project(Mixchive VERSION 0.2.1 LANGUAGES C CXX)
+project(Mixchive VERSION 0.2.2 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJC OBJCXX)
     set(KORD_HOST_AU TRUE)    # Audio Units exist only on macOS
@@ -59,6 +59,8 @@ juce_add_gui_app(Mixchive
     BUNDLE_ID "local.mixchive.app"
     VERSION ${PROJECT_VERSION}
     DOCUMENT_EXTENSIONS kdp mixchive
+    CAMERA_PERMISSION_ENABLED TRUE
+    CAMERA_PERMISSION_TEXT "KORD films you singing for a Capture video, only when you switch the camera on there."
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "KORD records your vocals from your audio interface."
     PLUGINHOST_AU ${KORD_HOST_AU})
@@ -100,6 +102,8 @@ target_sources(Mixchive PRIVATE
     Source/App/StartScreen.cpp
     Source/App/SpecialTools.cpp
     Source/App/SpecialToolsDsp.cpp
+    Source/App/Reel.cpp
+    Source/App/ReelWindow.cpp
     Source/App/TemplateManager.cpp
     Source/App/Psychoacoustics.cpp
     Source/App/PsychoacousticZoom.cpp
@@ -109,6 +113,8 @@ target_sources(Mixchive PRIVATE
     Source/App/TakeTools.cpp
     Source/App/VocalTools.cpp
     Source/App/StemImport.cpp
+    Source/App/BounceWindow.cpp
+    Source/App/MediaWindows.cpp
     Source/App/StemImportWindow.cpp
     Source/App/Rhymes.cpp
     Source/App/VocalSense.cpp
@@ -123,7 +129,12 @@ target_sources(Mixchive PRIVATE
     Source/Kord/Space.cpp
     Source/Kord/Analysis.cpp
     Source/Kord/Voice.cpp
+    Source/Kord/AnalogPack.cpp
     Source/Tests/MixchiveTests.cpp)
+
+# Analog DSP Pack: 14 circuit-modelled compressors and EQs. Source/Kord/AnalogPack.cpp makes KRD plugins of them.
+add_subdirectory(external/analog-dsp-pack EXCLUDE_FROM_ALL)
+target_link_libraries(Mixchive PRIVATE AnalogPack::AnalogPack)
 
 # Local tools (Source/Local/): this machine's own build only. Release builds pass -DKORD_LOCAL_TOOLS=OFF.
 option(KORD_LOCAL_TOOLS "Compile Source/Local/ (this machine's own extras)" ON)
@@ -141,9 +152,11 @@ if(APPLE)
         Source/App/AudioUnitInfo.mm
         Source/App/AudioPrefs.mm
         Source/App/TransportKeys.mm
-        Source/App/QrCode.mm)
+        Source/App/QrCode.mm
+        Source/App/VideoWriter.mm
+        Source/App/Camera.mm)
 else()
-    target_sources(Mixchive PRIVATE Source/App/PlatformWindows.cpp)
+    target_sources(Mixchive PRIVATE Source/App/PlatformWindows.cpp Source/App/VideoWriterWindows.cpp)
 endif()
 
 target_include_directories(Mixchive PRIVATE Source)
@@ -172,7 +185,10 @@ if(APPLE)
         "-framework AudioToolbox"
         "-framework IOKit"
         "-framework CoreAudio"
-        "-framework CoreImage")
+        "-framework CoreImage"
+        "-framework AVFoundation"
+        "-framework CoreMedia"
+        "-framework CoreVideo")
     target_compile_options(Mixchive PRIVATE -fno-aligned-allocation)
     target_compile_options(MixchiveScanner PRIVATE -fno-aligned-allocation)
 endif()
@@ -182,6 +198,9 @@ if(MSVC)
     target_compile_options(Mixchive PRIVATE /bigobj /utf-8 /Zi)
     target_link_options(Mixchive PRIVATE /DEBUG /OPT:REF /OPT:ICF)   # a .pdb, so crash stacks show function names
     target_compile_options(MixchiveScanner PRIVATE /utf-8)
+    # Reels: Windows' own video encoder, loaded only when it's used (Windows "N" editions come without it).
+    target_link_libraries(Mixchive PRIVATE mfplat mfreadwrite mfuuid ole32 delayimp)
+    target_link_options(Mixchive PRIVATE /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
 endif()
 
 # Windows: ASIO (low-latency drivers like Focusrite's) needs Steinberg's ASIO SDK.

@@ -26,6 +26,9 @@ namespace mixchive
     // Asks, then deletes the project's Trash folder (deleted takes) for good.
     void confirmEmptyTrash (AppContext&);
 
+    // The Bounce window (BounceWindow.cpp)
+    std::unique_ptr<juce::Component> makeBouncePanel (SessionController&, juce::PropertiesFile&, std::function<void (const juce::String&)> showMessage);
+
     // The Import stems window (StemImportWindow.cpp): files, roles, checkup, options, import.
     void showStemImport (AppContext&, std::unique_ptr<juce::DocumentWindow>& holder);
     void writeStemImportPreview (AppContext&, const juce::File& png, const juce::File& stemsFolder);   // diagnostics
@@ -93,7 +96,7 @@ namespace mixchive
         bool wasRecording = false;
         std::unique_ptr<juce::Component> mixDock;
         std::unique_ptr<class LyricsPanel> lyrics;
-        juce::TextButton lyricsButton { "Lyrics" }, automateButton { "Automate" }, perceptionButton { "Perception" }, specialButton { "Special" };
+        juce::TextButton lyricsButton { "Lyrics" }, automateButton { "Automate" }, perceptionButton { "Perception" }, specialButton { "Special" }, reelButton { "Capture" };
         void showAutomateMenu();
         static bool lyricsOpen;            // stays open when you switch pages
         int barH = 35;

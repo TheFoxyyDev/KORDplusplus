@@ -79,6 +79,7 @@ namespace mixchive
 
         // Diagnostics (--window-preview): draws the window with these sections in the playlist bar to a
         // PNG, using a copy of your settings (nothing of yours is changed) and no audio device.
+        static juce::StringArray tourProblems (te::Engine&, PluginCatalog&);   // walks the tour in many window sizes (for the tests)
         static void writeWindowPreview (te::Engine&, PluginCatalog&, const juce::File& png, const juce::StringArray& docked, int width);
 
         MainComponent (te::Engine&, PluginCatalog&);

@@ -942,12 +942,29 @@ namespace mixchive
         return moveTrack (t, bus, Placement::intoEnd);
     }
 
+    static const Identifier noRecProp ("kordNoRec");
+
+    te::AudioTrack* SessionController::addRecTrack()
+    {
+        if (auto* there = getRecTrack()) return there;
+        beginAction ("Add a REC track");
+        edit->state.removeProperty (noRecProp, &edit->getUndoManager());
+        createRecTrack();
+        sendSynchronousChangeMessage();
+        return getRecTrack();
+    }
+
     void SessionController::deleteTrack (te::Track* t)
     {
-        if (t == nullptr || isRecTrack (*t))
+        if (t == nullptr)
+            return;
+        auto rec = isRecTrack (*t);
+        if (rec && isRecording())
             return;
 
-        beginAction();
+        beginAction (rec ? "Remove the REC track" : "");
+        if (rec)   // it stays away when the session is opened again
+            edit->state.setProperty (noRecProp, true, &edit->getUndoManager());
         if (t->itemID == selectedTrackID)
             selectedTrackID = {};
         collapsed.removeAllInstancesOf (t->itemID.getRawID());

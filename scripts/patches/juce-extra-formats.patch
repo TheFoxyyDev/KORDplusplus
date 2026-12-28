@@ -1,0 +1,28 @@
+diff --git a/modules/juce/modules/juce_audio_formats/format/juce_AudioFormatManager.cpp b/modules/juce/modules/juce_audio_formats/format/juce_AudioFormatManager.cpp
+index 3ac82f4..4fda4ca 100644
+--- a/modules/juce/modules/juce_audio_formats/format/juce_AudioFormatManager.cpp
++++ b/modules/juce/modules/juce_audio_formats/format/juce_AudioFormatManager.cpp
+@@ -84,6 +84,9 @@ void AudioFormatManager::registerBasicFormats()
+    #if JUCE_USE_WINDOWS_MEDIA_FORMAT
+     registerFormat (new WindowsMediaAudioFormat(), false);
+    #endif
++
++    if (registerExtraFormats != nullptr)
++        registerExtraFormats (*this);
+ }
+ 
+ void AudioFormatManager::clearFormats()
+diff --git a/modules/juce/modules/juce_audio_formats/format/juce_AudioFormatManager.h b/modules/juce/modules/juce_audio_formats/format/juce_AudioFormatManager.h
+index 7fe3c83..b3402c9 100644
+--- a/modules/juce/modules/juce_audio_formats/format/juce_AudioFormatManager.h
++++ b/modules/juce/modules/juce_audio_formats/format/juce_AudioFormatManager.h
+@@ -79,6 +79,9 @@ public:
+     */
+     void registerBasicFormats();
+ 
++    /** KORD PATCH: when set, registerBasicFormats() also calls this, to add the app's own formats. */
++    static inline void (*registerExtraFormats) (AudioFormatManager&) = nullptr;
++
+     /** Clears the list of known formats. */
+     void clearFormats();
+ 

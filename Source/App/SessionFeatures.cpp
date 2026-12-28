@@ -2,6 +2,7 @@
 // template, recording and Tracking Mode.
 
 #include "SessionController.h"
+#include "MediaWindows.h"
 #include "AudioPrefs.h"
 #include "Theme.h"
 #include "Shared/PluginNaming.h"
@@ -390,12 +391,108 @@ namespace mixchive
         return sends;
     }
 
-    te::AuxSendPlugin* SessionController::addSend (te::Track* t, int bus, float dB)
+    static te::AudioTrack* returnOfBus (SessionController& s, int bus)
+    {
+        for (auto* r : s.getReturns())
+            if (s.returnBusFor (*r) == bus) return r;
+        return nullptr;
+    }
+
+    bool SessionController::returnFeeds (int from, int to)
+    {
+        for (auto* s : getSends (returnOfBus (*this, from)))
+            if (s->getBusNumber() == to) return true;
+        return false;
+    }
+
+    // Whether sound put on `from` ends up on `to`, straight or through other returns.
+    bool SessionController::returnReaches (int from, int to)
+    {
+        Array<int> todo { from }, seen;
+        while (! todo.isEmpty())
+        {
+            auto bus = todo.removeAndReturn (0);
+            if (! seen.addIfNotAlreadyThere (bus)) continue;
+            for (auto* s : getSends (returnOfBus (*this, bus)))
+            {
+                if (s->getBusNumber() == to) return true;
+                todo.add (s->getBusNumber());
+            }
+        }
+        return false;
+    }
+
+    void SessionController::cutPaths (int from, int to)
+    {
+        Array<int> todo { from }, seen;
+        while (! todo.isEmpty())
+        {
+            auto bus = todo.removeAndReturn (0);
+            if (! seen.addIfNotAlreadyThere (bus)) continue;
+            for (auto* s : getSends (returnOfBus (*this, bus)))
+            {
+                auto next = s->getBusNumber();
+                if (next == to || returnReaches (next, to)) s->deleteFromParent();
+                else                                        todo.add (next);
+            }
+        }
+    }
+
+    static void moveSendBefore (te::Track& t, te::Plugin& moving, te::Plugin& target, UndoManager& um)
+    {
+        auto& list = t.pluginList.state;
+        auto from = list.indexOf (moving.state), to = list.indexOf (target.state);
+        if (from >= 0 && to >= 0 && from > to)
+            list.moveChild (from, to, &um);
+    }
+
+    void SessionController::putSendBefore (te::Track& t, te::AuxSendPlugin& first, te::AuxSendPlugin& second)
+    {
+        auto a = first.getBusNumber(), b = second.getBusNumber();
+        if (a == b) return;
+        beginAction (busName (a) + " into " + busName (b));
+
+        cutPaths (b, a);   // the other way round would be a feedback loop
+        if (! returnFeeds (a, b))
+            if (auto* ret = returnOfBus (*this, a))
+            {
+                // The first effect gets as much of the second as the track itself does.
+                auto dB = second.getGainDb();
+                addSend (ret, b, dB > -40.0f ? jmin (0.0f, dB) : -12.0f, false);
+            }
+
+        // Returns are shared, so every channel that has both shows them in this order.
+        auto show = [&] (te::Track& x)
+        {
+            te::Plugin *pa = nullptr, *pb = nullptr;
+            for (auto* s : getSends (&x))
+            {
+                if (s->getBusNumber() == a && pa == nullptr) pa = s;
+                if (s->getBusNumber() == b && pb == nullptr) pb = s;
+            }
+            if (pa != nullptr && pb != nullptr) moveSendBefore (x, *pa, *pb, edit->getUndoManager());
+        };
+        show (t);
+        for (auto* x : getMixerTracks()) show (*x);
+        sendChangeMessage();
+    }
+
+    void SessionController::separateSends (int a, int b)
+    {
+        beginAction (busName (a) + " and " + busName (b) + " side by side");
+        cutPaths (a, b);
+        cutPaths (b, a);
+        sendChangeMessage();
+    }
+
+    te::AuxSendPlugin* SessionController::addSend (te::Track* t, int bus, float dB, bool newUndoStep)
     {
         if (t == nullptr)
             return nullptr;
+        if (isReturn (*t) && (bus == returnBusFor (*t) || returnReaches (bus, returnBusFor (*t))))
+            return nullptr;   // it would feed itself
 
-        beginAction();
+        if (newUndoStep) beginAction();
         auto p = edit->getPluginCache().createNewPlugin (te::AuxSendPlugin::xmlTypeName, {});
         auto* send = dynamic_cast<te::AuxSendPlugin*> (p.get());
         if (send == nullptr)
@@ -412,6 +509,9 @@ namespace mixchive
                 position = i + 1;
         for (auto* s : getSends (t))
             position = jmax (position, all.indexOf (s) + 1);
+        for (auto* s : getSends (t))   // an effect that plays into another one is listed before it
+            if (returnFeeds (bus, s->getBusNumber()))
+                position = jmin (position, all.indexOf (s));
 
         t->pluginList.insertPlugin (p, position, nullptr);
         sendChangeMessage();
@@ -1901,6 +2001,58 @@ namespace mixchive
         if (auto* out = stageFor (p, false)) out->setCompensationDb (0.0f);
     }
 
+    static const Identifier chainOffProp ("kordChainOff");   // it was on when its whole chain was bypassed
+
+    SessionController::ChainState SessionController::chainState (te::Track* t)
+    {
+        bool any = false;
+        for (auto p : getInsertsFor (t))
+        {
+            if (p->isSynth()) continue;
+            if (p->isEnabled()) return ChainState::on;
+            any = true;
+        }
+        return any ? ChainState::off : ChainState::empty;
+    }
+
+    int SessionController::toggleChain (te::Track* t)
+    {
+        if (auto* at = dynamic_cast<te::AudioTrack*> (t); at != nullptr && isFrozen (*at)) return 0;
+        auto state = chainState (t);
+        if (state == ChainState::empty) return 0;
+
+        auto name = t != nullptr ? t->getName() : String ("the master");
+        beginAction ((state == ChainState::on ? "Bypass all plugins on " : "Plugins back on: ") + name);
+        auto* um = &edit->getUndoManager();
+        auto inserts = getInsertsFor (t);
+        int changed = 0;
+        if (state == ChainState::on)
+        {
+            for (auto p : inserts)
+                if (! p->isSynth() && p->isEnabled())
+                {
+                    p->state.setProperty (chainOffProp, true, um);
+                    p->setEnabled (false);
+                    ++changed;
+                }
+        }
+        else
+        {
+            bool marked = false;
+            for (auto p : inserts) marked |= (bool) p->state[chainOffProp];
+            for (auto p : inserts)
+            {
+                if (p->isSynth() || (marked && ! (bool) p->state[chainOffProp])) continue;   // it was off before, so it stays off
+                p->state.removeProperty (chainOffProp, um);
+                if (isBypassedForTracking (*p)) { if (! marked) insertToggledByUser (*p); else continue; }
+                p->setEnabled (true);
+                ++changed;
+            }
+        }
+        sendChangeMessage();
+        return changed;
+    }
+
     Array<te::Plugin*> SessionController::switchedOffInserts()
     {
         Array<te::Plugin*> off;
@@ -2094,7 +2246,14 @@ namespace mixchive
             placeRecTrack();
             return;
         }
+        if ((bool) edit->state["kordNoRec"])
+            return;   // you removed it from this session
+        createRecTrack();
+        edit->getUndoManager().clearUndoHistory();
+    }
 
+    void SessionController::createRecTrack()
+    {
         auto track = edit->insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
         if (track == nullptr)
             return;
@@ -2103,7 +2262,6 @@ namespace mixchive
         track->setColour (theme::trackPalette()[theme::colours::red]);
         track->state.setProperty (recTrackProp, true, nullptr);
         placeRecTrack();
-        edit->getUndoManager().clearUndoHistory();
     }
 
     // REC sits right under the instrumental (or at the top if there isn't one).
@@ -2485,14 +2643,15 @@ namespace mixchive
     }
 
     bool SessionController::renderTracks (const Array<te::Track*>& tracks, bool usePlugins, bool useMaster,
-                                          const File& dest, int bitDepth, te::TimeRange range, bool ringOut)
+                                          const File& dest, int bitDepth, te::TimeRange range, bool ringOut, double sampleRate)
     {
         te::Renderer::Parameters r (*edit);
         r.destFile = dest;
         r.audioFormat = engine.getAudioFileFormatManager().getWavFormat();
         r.bitDepth = bitDepth;
         r.blockSizeForAudio = jmax (64, engine.getDeviceManager().getBlockSize());
-        r.sampleRateForAudio = renderSampleRate();
+        r.sampleRateForAudio = sampleRate > 0 ? sampleRate : renderSampleRate();
+        r.ditheringEnabled = bitDepth < 24;
         r.time = { te::TimePosition(), edit->getLength() + te::TimeDuration::fromSeconds (3.0) };   // reverb tails
         if (range.getLength().inSeconds() > 0.01)
             r.time = { range.getStart(), range.getEnd() + te::TimeDuration::fromSeconds (ringOut ? 3.0 : 0.0) };
@@ -2520,6 +2679,18 @@ namespace mixchive
                      levels[1].getLength() > 0 ? jmax (std::abs (levels[1].getStart()), std::abs (levels[1].getEnd())) : 0.0f);
     }
 
+    String SessionController::bounceName (te::TimeRange part)
+    {
+        auto base = isUntitled() ? String ("Untitled") : projectFile.getFileNameWithoutExtension();
+        if (part.getLength().inSeconds() > 0.01)
+        {
+            auto bar = [this] (te::TimePosition t) { return edit->tempoSequence.toBarsAndBeats (t).bars + 1; };
+            auto endBar = bar (part.getEnd() - te::TimeDuration::fromSeconds (0.001));
+            base << " (bar " << bar (part.getStart()) << (endBar > bar (part.getStart()) ? "-" + String (endBar) : String()) << ")";
+        }
+        return base;
+    }
+
     SessionController::BounceResult SessionController::bounce (const BounceOptions& o, std::function<void (const String&)> progress)
     {
         BounceResult result;
@@ -2532,69 +2703,96 @@ namespace mixchive
         }
 
         using F = BounceOptions::Format;
-        auto compressed = o.format == F::mp3_320 || o.format == F::mp3_192 || o.format == F::aac256;
-        if ((o.format == F::mp3_320 || o.format == F::mp3_192) && ! lameExecutable().existsAsFile())
-        {
-            result.problems.add ("MP3 needs the LAME encoder: run scripts/build-lame.sh once, then rebuild. WAV and AAC work now.");
-            return result;
-        }
+        auto isMp3 = [] (F f) { return f == F::mp3_320 || f == F::mp3_192; };
+        auto extOf = [&] (F f) { return f == F::aac256 ? String (".m4a") : isMp3 (f) ? String (".mp3") : String (".wav"); };
 
-        auto base = isUntitled() ? String ("Untitled") : projectFile.getFileNameWithoutExtension();
-        if (o.range.getLength().inSeconds() > 0.01)
+        Array<F> formats;   // one per file type, the main one first
+        Array<F> asked { o.format };
+        asked.addArray (o.also);
+        for (auto f : asked)
         {
-            auto bar = [this] (te::TimePosition t) { return edit->tempoSequence.toBarsAndBeats (t).bars + 1; };
-            auto endBar = bar (o.range.getEnd() - te::TimeDuration::fromSeconds (0.001));
-            base << " (bar " << bar (o.range.getStart()) << (endBar > bar (o.range.getStart()) ? "-" + String (endBar) : String()) << ")";
+            bool have = false;
+            for (auto g : formats) have |= extOf (g) == extOf (f);
+            if (have) continue;
+            if (isMp3 (f) && ! lameExecutable().existsAsFile())
+            {
+                result.problems.add ("MP3 needs the LAME encoder: run scripts/build-lame.sh once, then rebuild. WAV and AAC work now.");
+                continue;
+            }
+            formats.add (f);
         }
+        if (formats.isEmpty())
+            return result;
+
+        auto base = bounceName (o.range);
+        auto custom = File::createLegalFileName (o.name.trim());
         // A fresh folder for every bounce (two in the same minute must not mix their files).
         result.folder = projectFile.getParentDirectory().getChildFile ("Bounces")
-                            .getChildFile (File::createLegalFileName (base + " " + Time::getCurrentTime().formatted ("%Y-%m-%d %H.%M.%S")))
+                            .getChildFile (File::createLegalFileName ((custom.isNotEmpty() ? custom : base) + " " + Time::getCurrentTime().formatted ("%Y-%m-%d %H.%M.%S")))
                             .getNonexistentSibling (false);
         result.folder.createDirectory();
 
-        auto ext = o.format == F::aac256 ? String (".m4a") : compressed ? String (".mp3") : String (".wav");
-        auto bitDepth = o.format == F::wav32 ? 32 : 24;
+        auto keepWav = false;
+        auto bitDepth = 24;
+        for (auto f : formats)
+            if (extOf (f) == ".wav")
+            {
+                keepWav = true;
+                bitDepth = f == F::wav32 ? 32 : f == F::wav16 ? 16 : 24;
+            }
 
-        // Render to WAV, then encode if needed.
-        auto produce = [&] (const File& dest, std::function<bool (const File&)> render) -> bool
+        // Render once to WAV, then make the other formats from it.
+        auto produce = [&] (const File& folder, const String& name, std::function<bool (const File&)> render) -> bool
         {
-            auto wav = compressed ? dest.withFileExtension ("wav").getNonexistentSibling() : dest;
+            auto wav = folder.getChildFile (name + ".wav");
+            if (! keepWav) wav = wav.getNonexistentSibling();
             if (! render (wav))
             {
-                result.problems.add ("Couldn't render " + dest.getFileName());
+                result.problems.add ("Couldn't render " + name);
                 return false;
             }
 
-            if (compressed)
+            auto allGood = true, kept = keepWav;
+            for (auto f : formats)
             {
-                ChildProcess p;
-                StringArray args;
-                if (o.format == F::aac256 && ! File ("/usr/bin/afconvert").existsAsFile())
+                auto dest = folder.getChildFile (name + extOf (f));
+                if (extOf (f) == ".wav") { result.files.add (dest.getFullPathName()); continue; }
+
+                auto ok = false;
+                if (f == F::aac256 && ! File ("/usr/bin/afconvert").existsAsFile())
                 {
-                    // AAC uses macOS's own encoder. Elsewhere, keep the WAV under the AAC name's stem.
-                    wav.moveFileTo (dest.withFileExtension ("wav"));
-                    result.files.add (dest.withFileExtension ("wav").getFullPathName());
-                    result.problems.add ("AAC needs macOS: kept " + dest.withFileExtension ("wav").getFileName() + " as WAV instead.");
-                    return true;
+                    String why;
+                    ok = encodeM4a (wav, dest, why);
+                    if (! ok && ! kept)
+                    {
+                        dest.deleteFile();
+                        auto stays = folder.getChildFile (name + ".wav");
+                        if (wav != stays) wav.moveFileTo (stays);
+                        wav = stays;
+                        kept = true;
+                        result.files.add (stays.getFullPathName());
+                        result.problems.add ("Couldn't make " + dest.getFileName() + " (" + why + "): kept " + stays.getFileName() + " instead.");
+                        continue;
+                    }
                 }
-                if (o.format == F::aac256)
-                    args = { "/usr/bin/afconvert", "-f", "m4af", "-d", "aac", "-b", "256000", "-q", "127",
-                             wav.getFullPathName(), dest.getFullPathName() };
                 else
-                    args = { lameExecutable().getFullPathName(), "--silent", "-b", o.format == F::mp3_320 ? "320" : "192",
-                             "-q", "0", wav.getFullPathName(), dest.getFullPathName() };
-
-                auto ok = p.start (args, 0) && p.waitForProcessToFinish (10 * 60 * 1000) && dest.existsAsFile();
-                wav.deleteFile();
-                if (! ok)
                 {
-                    result.problems.add ("Couldn't encode " + dest.getFileName());
-                    return false;
+                    ChildProcess p;
+                    StringArray args;
+                    if (f == F::aac256)
+                        args = { "/usr/bin/afconvert", "-f", "m4af", "-d", (o.sampleRate > 0 ? o.sampleRate : renderSampleRate()) > 48000.0 ? "aac@48000" : "aac",
+                                 "-b", "256000", "-q", "127", wav.getFullPathName(), dest.getFullPathName() };
+                    else
+                        args = { lameExecutable().getFullPathName(), "--silent", "-b", f == F::mp3_320 ? "320" : "192",
+                                 "-q", "0", wav.getFullPathName(), dest.getFullPathName() };
+                    ok = p.start (args, 0) && p.waitForProcessToFinish (10 * 60 * 1000) && dest.existsAsFile();
                 }
-            }
 
-            result.files.add (dest.getFullPathName());
-            return true;
+                if (ok) result.files.add (dest.getFullPathName());
+                else  { result.problems.add ("Couldn't encode " + dest.getFileName()); allGood = false; }
+            }
+            if (! kept) wav.deleteFile();
+            return allGood;
         };
 
         auto legal = [] (const String& n) { return File::createLegalFileName (n); };
@@ -2602,9 +2800,9 @@ namespace mixchive
         if (o.mix)
         {
             say ("Bouncing the mix...");
-            produce (result.folder.getChildFile (legal (base + " - Mix") + ext), [&] (const File& f)
+            produce (result.folder, custom.isNotEmpty() ? custom : legal (base + " - Mix"), [&] (const File& f)
             {
-                return renderTracks (te::getAllTracks (*edit), true, true, f, bitDepth, o.range, o.ringOut);
+                return renderTracks (te::getAllTracks (*edit), true, true, f, bitDepth, o.range, o.ringOut, o.sampleRate);
             });
         }
 
@@ -2618,7 +2816,7 @@ namespace mixchive
         {
             // Solo render of one track; inside a bus the track is rendered on its own (bus processing excluded).
             Array<te::Track*> tracks { &t };
-            if (! renderTracks (tracks, mixed, false, f, bitDepth, o.range, o.ringOut))
+            if (! renderTracks (tracks, mixed, false, f, bitDepth, o.range, o.ringOut, o.sampleRate))
                 return false;
 
             if (peakOf (f) > 0.0f || ! mixed)
@@ -2642,7 +2840,7 @@ namespace mixchive
             auto pan = busVol != nullptr ? busVol->getPan() : 0.0f;
             if (busVol != nullptr) { busVol->setVolumeDb (0.0f); busVol->setPan (0.0f); }
 
-            auto ok = renderTracks ({ &t, bus }, true, false, f, bitDepth, o.range, o.ringOut);
+            auto ok = renderTracks ({ &t, bus }, true, false, f, bitDepth, o.range, o.ringOut, o.sampleRate);
 
             for (auto* m : muted) m->setMute (false);
             for (auto* p : bypassed) p->setEnabled (true);
@@ -2657,7 +2855,7 @@ namespace mixchive
             for (auto* t : stemTracks)
             {
                 say ("Mixed stem: " + t->getName());
-                produce (folder.getChildFile (legal (t->getName()) + ext), [&] (const File& f) { return renderStem (*t, true, f); });
+                produce (folder, legal (t->getName()), [&] (const File& f) { return renderStem (*t, true, f); });
             }
         }
 
@@ -2668,7 +2866,7 @@ namespace mixchive
             for (auto* t : stemTracks)
             {
                 say ("Dry stem: " + t->getName());
-                produce (folder.getChildFile (legal (t->getName()) + ext), [&] (const File& f) { return renderStem (*t, false, f); });
+                produce (folder, legal (t->getName()), [&] (const File& f) { return renderStem (*t, false, f); });
             }
         }
 
@@ -2689,7 +2887,7 @@ namespace mixchive
                 if (! hasAudio) continue;
 
                 say ("Bus stem: " + bus->getName());
-                produce (folder.getChildFile (legal (bus->getName()) + ext), [&] (const File& f) { return renderTracks (tracks, true, false, f, bitDepth, o.range, o.ringOut); });
+                produce (folder, legal (bus->getName()), [&] (const File& f) { return renderTracks (tracks, true, false, f, bitDepth, o.range, o.ringOut, o.sampleRate); });
             }
         }
 

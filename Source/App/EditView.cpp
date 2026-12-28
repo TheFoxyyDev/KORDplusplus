@@ -1,3 +1,4 @@
+#include "Reel.h"
 #include "../Kord/PresetLibrary.h"
 #include "LyricsPanel.h"
 #include "ChannelStrip.h"
@@ -1595,7 +1596,7 @@ namespace mixchive
                 m.addItem (6, "Remove all plugins" + (count > 0 ? " (" + String (count) + ")" : String()), count > 0);
             }
             m.addSeparator();
-            m.addItem (3, isBus ? "Delete bus and its tracks" : "Delete track", ! isRec);
+            m.addItem (3, isBus ? "Delete bus and its tracks" : isRec ? "Remove the REC track" : "Delete track", ! isRec || ! ctx.session.isRecording());
 
             auto* bus = dynamic_cast<te::FolderTrack*> (track.get());
             m.showMenuAsync (PopupMenu::Options().withTargetComponent (this),
@@ -1621,7 +1622,12 @@ namespace mixchive
                     if (up && i > 0)                      context.session.moveTrack (*t, *sibs[i - 1], SessionController::Placement::before);
                     if (! up && i >= 0 && i + 1 < sibs.size()) context.session.moveTrack (*t, *sibs[i + 1], SessionController::Placement::after);
                 });
-                if (r == 3) MessageManager::callAsync ([&context, t] { context.session.deleteTrack (t.get()); });
+                if (r == 3) MessageManager::callAsync ([&context, t]
+                {
+                    auto rec = context.session.isRecTrack (*t);
+                    context.session.deleteTrack (t.get());
+                    if (rec) context.showMessage ("REC removed. + Track > REC track brings one back, Cmd+Z undoes it.");
+                });
                 if (r == 6) MessageManager::callAsync ([&context, t]
                 {
                     auto n = context.session.removeAllInserts (t.get());
@@ -3883,6 +3889,9 @@ namespace mixchive
         specialButton.setTooltip ("Special tools: reverse reverb and stutter, made from a vocal clip");
         specialButton.onClick = [this] { if (ctx.openSpecialTools) ctx.openSpecialTools(); };
         addAndMakeVisible (specialButton);
+        reelButton.setTooltip ("Make a vertical video of KORD playing your song, for Instagram, TikTok or Shorts (Cmd+Shift+B)");
+        reelButton.onClick = [this] { showReel (ctx); };
+        addAndMakeVisible (reelButton);
         addAndMakeVisible (automateButton);
         historyButton.setTooltip ("Undo history: jump back several steps at once");
         historyButton.onClick = [this] { showHistory(); };
@@ -4012,6 +4021,8 @@ namespace mixchive
         m.addItem (2, "New FX bus with a track");
         m.addItem (3, "New empty bus");
         m.addItem (4, "New effect return...");
+        auto hasRec = ctx.session.getRecTrack() != nullptr;
+        m.addItem (5, hasRec ? "REC track (it's there already)" : "REC track", ! hasRec);
         m.addSeparator();
         {
             PopupMenu vocal;
@@ -4058,6 +4069,7 @@ namespace mixchive
                 return;
             }
             if (r == 1) session.addTrack();
+            if (r == 5) { session.addRecTrack(); ctx.showMessage ("REC track added."); }
             if (r == 2)
             {
                 auto* bus = session.addBus ("FX", theme::trackPalette()[theme::colours::blue]);
@@ -4334,12 +4346,14 @@ namespace mixchive
         perceptionButton.setBounds (toolbar.removeFromRight (90));
         toolbar.removeFromRight (6);
         specialButton.setBounds (toolbar.removeFromRight (76));
-        spareBar = toolbar.withLeft (heightL.getRight() + 12).withRight (specialButton.getX() - 12);
+        toolbar.removeFromRight (6);
+        reelButton.setBounds (toolbar.removeFromRight (74));
+        spareBar = toolbar.withLeft (heightL.getRight() + 12).withRight (reelButton.getX() - 12);
 
         // In a taller bar (sections placed in it) the bar's own buttons keep their usual height.
         for (auto* b : std::initializer_list<Component*> { &addButton, &pointerButton, &cutButton, &snapButton, &zoomOut, &zoomIn, &fitButton,
                                                           &heightS, &heightM, &heightL, &mixerButton, &lyricsButton, &historyButton,
-                                                          &automateButton, &perceptionButton, &specialButton })
+                                                          &automateButton, &perceptionButton, &specialButton, &reelButton })
             b->setBounds (b->getBounds().withSizeKeepingCentre (b->getWidth(), jmin (b->getHeight(), 24)));
 
         if (mixDock != nullptr)

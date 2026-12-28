@@ -120,6 +120,9 @@ namespace kord::pitchrt
         }
         int latency() const   { return L; }
 
+        // Throat size: 1 leaves the voice as it is, above 1 makes it smaller, below 1 deeper. The pitch stays.
+        void setFormant (float f)   { formant = juce::jlimit (0.5f, 2.0f, f); }
+
         void process (float* frame, int channels, float ratio, float period)
         {
             auto idx = (int) (n & mask);
@@ -136,20 +139,29 @@ namespace kord::pitchrt
                 auto r = ratioAt[(size_t) (at & mask)];
                 const bool voiced = T > 8.0f;
                 if (! voiced) { T = unvoicedPeriod; r = 1.0f; }
-                const int half = juce::jmax (2, (int) std::lround (shortMode ? T * 0.5f : T));
+                // Changing the throat size plays each grain faster or slower. A grain never reads or writes
+                // more than it does normally, so the delay stays the same.
+                const float fr = voiced ? formant : 1.0f;
+                const bool shaped = std::abs (fr - 1.0f) > 0.001f;
+                const int half = juce::jmax (2, (int) std::lround ((shortMode ? T * 0.5f : T) * juce::jmin (1.0f, 1.0f / fr)));
                 if (S - (double) half > (double) (o + 1)) break;   // the next grain isn't needed yet
 
                 if (voiced && shortMode)
                 {
                     // Only marks at or before this grain's time: its input has already arrived.
-                    if (A > S || A < S - 4.0 * T) A = S;
+                    bool fresh = false;
+                    if (A > S || A < S - 4.0 * T) { A = S; fresh = true; }
                     while (A + T <= S) A += T;
+                    A += pulseOffset (A, T, fresh);   // short grains always sit on the pulse
+                    while (A > S) A -= T;
                 }
                 else if (voiced)
                 {
                     // Analysis marks one period apart: move to the mark nearest this grain's time.
-                    if (A > S + T || A < S - 4.0 * T) A = S;
+                    bool fresh = false;
+                    if (A > S + T || A < S - 4.0 * T) { A = S; fresh = true; }
                     while (A + 0.5 * T < S) A += T;
+                    if (shaped) { A += pulseOffset (A, T, fresh); if (A > S + 0.5 * T) A -= T; }
                 }
                 else
                     A = S;
@@ -157,13 +169,14 @@ namespace kord::pitchrt
                 // Grain: input around A, Hann window over +-one period, placed at (fractional) S.
                 // Short grains overlap half as much (and less when raising): make up their level.
                 const auto hop = voiced ? juce::jmax (4.0, (double) T / (double) r) : (double) half;
-                const auto g = shortMode && voiced ? (float) juce::jlimit (0.5, 4.0, 2.0 * hop / (double) T) : 1.0f;
+                const auto g = (shortMode && voiced ? (float) juce::jlimit (0.35, 2.8, 1.4 * hop / (double) T) : 1.0f)
+                               * (shaped ? std::sqrt (fr) : 1.0f);
                 const auto s0 = (juce::int64) std::floor (S);
                 const auto frac = S - (double) s0;
                 for (int k = -half + 1; k < half; ++k)
                 {
                     const auto w = 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * (float) k / (float) half);
-                    const auto src = A + (double) k - frac;
+                    const auto src = A + ((double) k - frac) * (double) fr;
                     const auto i0 = (juce::int64) std::floor (src);
                     const auto f = (float) (src - (double) i0);
                     const auto dst = (size_t) ((s0 + k) & mask);
@@ -187,6 +200,26 @@ namespace kord::pitchrt
         }
 
     private:
+        // How far the voice's pulse (where one period's energy sits) is from a mark. Grains made shorter by
+        // the throat knob must sit on it, or they'd catch the quiet part of the period.
+        double pulseOffset (double mark, float T, bool fresh) const
+        {
+            const int span = (int) (T * 0.5f);
+            const auto m = (juce::int64) std::llround (mark);
+            const double step = juce::MathConstants<double>::twoPi / (double) T;
+            double x = 0, y = 0;
+            for (int k = -span; k < span; k += 2)
+            {
+                const auto v = (double) in[0][(size_t) ((m + k) & mask)];
+                x += v * v * std::cos (step * k);
+                y += v * v * std::sin (step * k);
+            }
+            if (! (x * x + y * y > 1.0e-16)) return 0.0;
+            const auto off = std::atan2 (y, x) / step;
+            return fresh ? off : juce::jlimit (-0.02 * T, 0.02 * T, 0.15 * off);   // later marks drift onto it slowly
+        }
+
+        float formant = 1.0f;
         double sr = 48000, S = 0, A = 0;
         bool shortMode = false;
         int L = 1024, look = 0, size = 8192, mask = 8191;
@@ -208,6 +241,21 @@ namespace kord::pitchrt
             { 1,0,0,1,0,1,0,1,0,0,1,0 },   // minor pentatonic
         };
         return masks[juce::jlimit (0, 5, scale)];
+    }
+
+    // The nearest allowed note to a (fractional) MIDI note. 'allowed' has 12 entries, C first.
+    // Nothing allowed: the note itself, so there's nothing to correct.
+    inline float nearestAllowed (float midi, const bool* allowed)
+    {
+        auto best = midi;
+        float bestDist = 99.0f;
+        for (int n = (int) std::floor (midi) - 7; n <= (int) std::ceil (midi) + 7; ++n)
+            if (allowed[(n % 12 + 12) % 12] && std::abs ((float) n - midi) < bestDist)
+            {
+                bestDist = std::abs ((float) n - midi);
+                best = (float) n;
+            }
+        return best;
     }
 
     // The nearest note in key/scale to a (fractional) MIDI note.

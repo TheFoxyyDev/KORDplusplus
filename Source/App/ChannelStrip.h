@@ -95,7 +95,9 @@ namespace mixchive
     class SendSlot : public juce::Component, public juce::SettableTooltipClient
     {
     public:
-        SendSlot (AppContext&, te::Track*, te::AuxSendPlugin* sendOrNull, char letter);
+        SendSlot (AppContext&, te::Track*, te::AuxSendPlugin* sendOrNull, char letter, te::AuxSendPlugin* above = nullptr);
+        te::AuxSendPlugin* getSend() const   { return dynamic_cast<te::AuxSendPlugin*> (send.get()); }
+        void setDropHere (bool b)            { if (b != dropHere) { dropHere = b; repaint(); } }
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
         void mouseDrag (const juce::MouseEvent&) override;
@@ -111,7 +113,9 @@ namespace mixchive
         te::Plugin::Ptr send;
         char letter;
         float dragStartDb = 0.0f;
-        bool dragged = false;
+        bool dragged = false, reordering = false, dropHere = false;
+        te::Plugin::Ptr above;      // the send listed right above this one
+        bool fedByAbove = false;    // ... and its effect plays into this one's
     };
 
     class SendColumn : public juce::Component
@@ -120,6 +124,8 @@ namespace mixchive
         SendColumn (AppContext&, te::Track*, int minSlots);
         void resized() override;
         int numSlots() const { return slots.size(); }
+        SendSlot* slotAt (juce::Point<int>) const;   // a loaded one, or null
+        void showDrop (SendSlot* target)             { for (auto* s : slots) s->setDropHere (s == target); }
 
     private:
         juce::OwnedArray<SendSlot> slots;
@@ -160,6 +166,7 @@ namespace mixchive
         juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
         juce::Slider fader { juce::Slider::LinearVertical, juce::Slider::NoTextBox };
         juce::TextButton mute { "M" }, solo { "S" };
+        std::unique_ptr<juce::Button> bypass;                 // every plugin on this channel off / back on (Mix tab)
         std::unique_ptr<LevelMeter> meter;
         int latency = 0;
         int outputTop = 0;

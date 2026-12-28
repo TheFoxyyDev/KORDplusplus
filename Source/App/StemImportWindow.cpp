@@ -115,6 +115,11 @@ namespace mixchive
                 p.addRoundedRectangle (3.0f, 13.0f, 4.0f, 7.0f, 1.5f);
                 p.addRoundedRectangle (17.0f, 13.0f, 4.0f, 7.0f, 1.5f);
             }
+            else if (name == "rec")
+            {
+                p.addEllipse (3.5f, 3.5f, 17.0f, 17.0f);
+                p.addEllipse (8.5f, 8.5f, 7.0f, 7.0f);
+            }
             else if (name == "close")
             {
                 p.startNewSubPath (7, 7); p.lineTo (17, 17); p.startNewSubPath (17, 7); p.lineTo (7, 17);
@@ -459,6 +464,7 @@ namespace mixchive
             add ("sends",   "Reverb & delay sends",   "VintageVerb and H-Delay on the vocals, ready at -60 dB.", true);
             add ("match",   "Match the rough mix",    "Faders set so the stems sound like the artist's rough.", true);
             add ("ref",     "Rough mix as reference", "On a muted track, to compare with your mix.", true);
+            add ("rec",     "REC track",              "Only if you'll record on this song. + Track adds one later.", false);
 
             setSize (1120, 800);
             refresh();
@@ -707,7 +713,7 @@ namespace mixchive
         bool dragOver = false, importing = false;
         static constexpr int rowH = 76;
 
-        enum { optNew, optTempo, optLineUp, optChain, optSends, optMatch, optRef };
+        enum { optNew, optTempo, optLineUp, optChain, optSends, optMatch, optRef, optRec };
         bool opt (int i) const { return options[(size_t) i]->get(); }
 
         static bool isAudio (const File& f) { return f.hasFileExtension ("wav;aif;aiff;flac;mp3;m4a;ogg;caf"); }
@@ -872,6 +878,7 @@ namespace mixchive
             o.sends = opt (optSends);
             o.matchRoughMix = opt (optMatch);
             o.roughAsReference = opt (optRef);
+            o.recTrack = opt (optRec);
             importing = true;
             importButton.setButtonText ("Importing");
             importButton.setInterceptsMouseClicks (false, false);

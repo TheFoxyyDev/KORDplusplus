@@ -52,6 +52,7 @@ namespace mixchive::stems
         bool vocalChain = true;
         bool sends = true;
         bool matchRoughMix = true;
+        bool recTrack = false;        // off: an empty REC goes away (one with takes on it always stays)
         bool roughAsReference = true; // the rough mix on a muted track, to compare
     };
 

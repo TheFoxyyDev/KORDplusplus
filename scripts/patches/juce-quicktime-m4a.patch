@@ -1,0 +1,44 @@
+diff --git a/modules/juce/modules/juce_audio_formats/codecs/juce_CoreAudioFormat.cpp b/modules/juce/modules/juce_audio_formats/codecs/juce_CoreAudioFormat.cpp
+index 73151b3..9f5d97f 100644
+--- a/modules/juce/modules/juce_audio_formats/codecs/juce_CoreAudioFormat.cpp
++++ b/modules/juce/modules/juce_audio_formats/codecs/juce_CoreAudioFormat.cpp
+@@ -414,6 +414,17 @@ public:
+                                                   nullptr,  // setSize needs to be null to avoid permissions errors
+                                                   toAudioFileTypeID (streamKind),
+                                                   &audioFileID);
++
++        // KORD: macOS refuses QuickTime files (often named .m4a) through callbacks, but opens them by path.
++        if (status != noErr)
++            if (auto* fileStream = dynamic_cast<FileInputStream*> (input))
++                if (auto url = CFUniquePtr<CFURLRef> (fileStream->getFile().existsAsFile()
++                        ? CFURLCreateFromFileSystemRepresentation (nullptr,
++                                                                   (const UInt8*) fileStream->getFile().getFullPathName().toRawUTF8(),
++                                                                   (CFIndex) fileStream->getFile().getFullPathName().getNumBytesAsUTF8(), false)
++                        : nullptr))
++                    status = AudioFileOpenURL (url.get(), kAudioFileReadPermission, toAudioFileTypeID (streamKind), &audioFileID);
++
+         if (status == noErr)
+         {
+             status = ExtAudioFileWrapAudioFileID (audioFileID, false, &audioFileRef);
+@@ -506,8 +517,8 @@ public:
+ 
+     ~CoreAudioReader() override
+     {
+-        ExtAudioFileDispose (audioFileRef);
+-        AudioFileClose (audioFileID);
++        if (audioFileRef != nullptr) ExtAudioFileDispose (audioFileRef);
++        if (audioFileID != nullptr)  AudioFileClose (audioFileID);
+     }
+ 
+     //==============================================================================
+@@ -592,8 +603,8 @@ public:
+     bool ok = false;
+ 
+ private:
+-    AudioFileID audioFileID;
+-    ExtAudioFileRef audioFileRef;
++    AudioFileID audioFileID = nullptr;
++    ExtAudioFileRef audioFileRef = nullptr;
+     AudioChannelSet channelSet;
+     AudioStreamBasicDescription destinationAudioFormat;
+     MemoryBlock audioDataBlock;

@@ -41,6 +41,20 @@ namespace kord
         std::atomic<int> histHead { 0 };
         std::atomic<float> lastIn { 0 }, lastOut { 0 };
 
+        // Which of the 12 notes it may pull to: the scale's, unless you switched a note on or off yourself.
+        enum NoteChoice { asScale = 0, noteOn = 1, noteOff = 2 };
+        static String noteId (int pc)    { return "note" + String (pc); }
+        int noteChoice (int pc) const    { return roundToInt (value (noteId (pc).toRawUTF8())); }
+        bool inScale (int pc) const
+        {
+            return pitchrt::scaleMask (roundToInt (value ("scale")))[(pc - roundToInt (value ("key")) + 12) % 12] != 0;
+        }
+        bool noteAllowed (int pc) const
+        {
+            auto c = noteChoice (pc);
+            return c == asScale ? inScale (pc) : c == noteOn;
+        }
+
         Presets factoryPresets() override
         {
             Presets l;
@@ -60,6 +74,12 @@ namespace kord
             dyn::addFloat (l, "humanize", "Humanize", 0, 100, 0, "%");
             dyn::addFloat (l, "transpose", "Transpose", -12, 12, 0, "st", 0.0f, 1.0f);
             dyn::addChoice (l, "mode", "Mode", { "Best quality", "Low latency (record)" }, 0);
+            dyn::addFloat (l, "runs", "Loosen quick runs", 0, 100, 0, "%");
+            dyn::addFloat (l, "held", "Loosen long notes", 0, 100, 0, "%");
+            dyn::addFloat (l, "vibrato", "Vibrato", -100, 100, 0, "%");
+            dyn::addFloat (l, "formant", "Throat", -12, 12, 0, "st", 0.0f, 0.1f);
+            for (int pc = 0; pc < 12; ++pc)
+                l.add (std::make_unique<AudioParameterChoice> (ParameterID { noteId (pc), 1 }, "Note " + keyNames[pc], StringArray { "Scale", "On", "Off" }, 0));
         }
         void prepare (double rate, int, int ch) override
         {
@@ -73,7 +93,9 @@ namespace kord
             wantLowLatency.store (lowLatency);
             setLatencySamples ((lowLatency ? fastPsola : psola).latency());
             startTimerHz (5);
-            correction = desired = 0; detected = 0; period = 0;
+            for (int pc = 0; pc < 12; ++pc) noteValue[(size_t) pc] = params().getRawParameterValue (noteId (pc));
+            corrNote = corrVib = wantNote = wantVib = vibNow = vibExtra = vibFade = centre = 0;
+            smoothC = 1.0f; voicedRun = 0; unvoicedRun = 99; detected = 0; period = 0;
             target = -1; heldFor = 0; sampleCount = 0; outMidi = 0;
             for (auto& m : recent) m = 0;
         }
@@ -81,19 +103,28 @@ namespace kord
         {
             auto key = roundToInt (value ("key")), scale = roundToInt (value ("scale"));
             auto speedMs = value ("speed");
+            auto runs = value ("runs") * 0.01f, held = value ("held") * 0.01f, vibrato = value ("vibrato") * 0.01f;
+            auto formant = std::pow (2.0f, value ("formant") / 12.0f);
+            psola.setFormant (formant);
+            fastPsola.setFormant (formant);
+            auto extraC = dyn::coef (4.0, sr);
             auto amount = value ("amount") * 0.01f;
             auto humanize = value ("humanize") * 0.01f;
             auto transpose = value ("transpose");
-            auto smoothC = speedMs < 1.0f ? 1.0f : dyn::coef (speedMs, sr);
             auto histEvery = (int) (sr / 30.0);
             for (int i = 0; i < n; ++i)
             {
                 float frame[2] = { b.getSample (0, i), b.getSample (chans > 1 ? 1 : 0, i) };
                 if (yin.push (0.5f * (frame[0] + frame[chans > 1 ? 1 : 0])))
-                    newEstimate (key, scale, amount, humanize);
+                    newEstimate (key, scale, amount, humanize, speedMs, runs, held);
                 if (wantLowLatency.load() != lowLatency) lowLatency = wantLowLatency.load();
-                correction += smoothC * (desired - correction);
-                auto ratio = std::pow (2.0f, (correction + transpose) / 12.0f);
+                corrNote += smoothC * (wantNote - corrNote);
+                corrVib  += smoothC * (wantVib - corrVib);
+                // Vibrato: left flattens what's left of yours, right brings your own back (at the far right, 1.5x).
+                auto left = vibNow + corrVib;
+                auto wantExtra = vibFade * (vibrato < 0 ? vibrato * left : vibrato * (1.5f * vibNow - left));
+                vibExtra += extraC * (wantExtra - vibExtra);
+                auto ratio = std::pow (2.0f, (corrNote + corrVib + vibExtra + transpose) / 12.0f);
                 (lowLatency ? fastPsola : psola).process (frame, chans, ratio, period);
                 for (int c = 0; c < chans; ++c) b.setSample (c, i, frame[c]);
 
@@ -131,21 +162,32 @@ namespace kord
                 setLatencySamples ((want ? fastPsola : psola).latency());
             }
         }
-        int chans = 1, heldFor = 0, sampleCount = 0;
-        float correction = 0, desired = 0, detected = 0, period = 0, target = -1, outMidi = 0;
+        int chans = 1, heldFor = 0, voicedRun = 0, unvoicedRun = 99, sampleCount = 0;
+        float detected = 0, period = 0, target = -1, outMidi = 0, smoothC = 1.0f;
+        // The correction in two parts: from the middle of the sung note to the right note, and the vibrato around it.
+        // Together they're exactly "distance to the note"; apart, the vibrato can be treated on its own.
+        float corrNote = 0, wantNote = 0, corrVib = 0, wantVib = 0;
+        float centre = 0, vibNow = 0, vibFade = 0, vibExtra = 0;
         float recent[3] {};
+        std::array<std::atomic<float>*, 12> noteValue {};
+        static constexpr float estimateMs = 8.0f;   // Yin's hop
 
-        void newEstimate (int key, int scale, float amount, float humanize)
+        void newEstimate (int key, int scale, float amount, float humanize, float speedMs, float runs, float held)
         {
             if (! (yin.hz > 0 && yin.confidence > 0.5f))
             {
                 // Unvoiced (S, T, breaths) or silence: no shifting at all.
                 period = 0; detected = 0;
-                desired = 0; correction = 0;
                 for (auto& m : recent) m = 0;
+                // The detector also loses the pitch for a moment where one note jumps to the next. Only a real
+                // gap (an S, a breath) ends the word.
+                if (++unvoicedRun < 4) return;
+                corrNote = corrVib = wantNote = wantVib = vibNow = vibFade = vibExtra = 0;
+                voicedRun = 0;
                 target = -1;
                 return;
             }
+            unvoicedRun = 0;
             auto midi = hzToMidi (yin.hz);
             // Median of the last three estimates: one wrong octave jump doesn't move the note.
             recent[0] = recent[1]; recent[1] = recent[2]; recent[2] = midi;
@@ -158,25 +200,89 @@ namespace kord
             period = (float) (sr / (440.0 * std::pow (2.0, (midi - 69.0) / 12.0)));
 
             // Pick the note, with a little stickiness so a voice between two notes doesn't flip.
-            auto candidate = pitchrt::nearestInScale (midi, key, scale);
-            if (target < 0 || std::abs (midi - target) > std::abs (midi - candidate) + 0.2f || std::abs (midi - target) > 1.0f)
+            bool allowed[12];
+            for (int pc = 0; pc < 12; ++pc)
             {
-                if (candidate != target) heldFor = 0;
+                auto choice = noteValue[(size_t) pc] != nullptr ? roundToInt (noteValue[(size_t) pc]->load (std::memory_order_relaxed)) : (int) asScale;
+                allowed[pc] = choice == asScale ? pitchrt::scaleMask (scale)[(pc - key + 12) % 12] != 0 : choice == noteOn;
+            }
+            auto candidate = pitchrt::nearestAllowed (midi, allowed);
+            const bool nothingAllowed = std::none_of (std::begin (allowed), std::end (allowed), [] (bool b) { return b; });
+            const bool targetGone = target >= 0 && ! nothingAllowed && ! allowed[(roundToInt (target) % 12 + 12) % 12];
+            if (target < 0 || nothingAllowed || targetGone || std::abs (midi - target) > std::abs (midi - candidate) + 0.2f
+                || (std::abs (midi - target) > 1.0f && candidate != target))
+            {
+                if (candidate != target && ! nothingAllowed)
+                {
+                    heldFor = 0;
+                    centre = midi;
+                    corrNote += corrVib; corrVib = 0;   // the same total, so nothing jumps
+                }
                 target = candidate;
             }
             ++heldFor;
+            ++voicedRun;
+
+            // The middle of the note, without the vibrato: quick to find at first, then steady.
+            const auto heldMs = (float) heldFor * estimateMs;
+            vibFade = jlimit (0.0f, 1.0f, (heldMs - 80.0f) / 120.0f);
+            centre += (0.5f + vibFade * (0.065f - 0.5f)) * (midi - centre);
+            vibNow = jlimit (-1.0f, 1.0f, midi - centre);
+
+            // Quick notes and long notes can each be held more loosely than the retune speed says.
+            auto ms = speedMs + runs * 200.0f * (1.0f - jlimit (0.0f, 1.0f, (heldMs - 80.0f) / 170.0f))
+                              + held * 300.0f * jlimit (0.0f, 1.0f, (heldMs - 120.0f) / 280.0f);
+            smoothC = ms < 1.0f ? 1.0f : dyn::coef (ms, sr);
+
             // Humanize: on a held note, let the correction relax a little so it doesn't sound frozen.
             auto relax = jlimit (0.0f, 1.0f, (float) heldFor / 60.0f) * humanize * 0.5f;
-            desired = (target - midi) * amount * (1.0f - relax);
+            auto pull = amount * (1.0f - relax);
+            wantNote = (target - centre) * pull;
+            wantVib  = (centre - midi) * pull;
+
+            // The start of a word (after an S, a breath or silence) begins on the note instead of sliding to it.
+            if (voicedRun <= 4) { corrNote = wantNote; corrVib = wantVib; }
         }
     };
 
     // The pitch graph: piano-roll lanes (notes in the scale are lighter), what you sang (grey)
     // and what comes out (pink), scrolling.
-    class AutotuneView final : public Component, public ui::Tickable
+    // Click a piano key to switch that note on or off.
+    class AutotuneView final : public Component, public ui::Tickable, public SettableTooltipClient
     {
     public:
-        explicit AutotuneView (Autotune& p) : proc (p) {}
+        explicit AutotuneView (Autotune& p) : proc (p)
+        {
+            setTooltip ("Click a piano key to switch that note on or off (in every octave). Right-click the piano to follow the scale again.");
+        }
+
+        void mouseMove (const MouseEvent& e) override
+        {
+            auto n = noteAt (e.position);
+            if (n != hoverNote) { hoverNote = n; repaint(); }
+            setMouseCursor (n >= 0 ? MouseCursor::PointingHandCursor : MouseCursor::NormalCursor);
+        }
+        void mouseExit (const MouseEvent&) override   { hoverNote = -1; repaint(); }
+        void mouseDown (const MouseEvent& e) override
+        {
+            auto n = noteAt (e.position);
+            if (n < 0) return;
+            if (e.mods.isPopupMenu())
+            {
+                PopupMenu m;
+                m.addItem (1, "Follow the scale again (all notes)");
+                m.showMenuAsync (PopupMenu::Options(), [safe = SafePointer<AutotuneView> (this)] (int r)
+                {
+                    if (safe == nullptr || r != 1) return;
+                    for (int pc = 0; pc < 12; ++pc) safe->setNote (pc, Autotune::asScale);
+                });
+                return;
+            }
+            auto pc = n % 12;
+            auto want = ! proc.noteAllowed (pc);
+            setNote (pc, want == proc.inScale (pc) ? Autotune::asScale : want ? Autotune::noteOn : Autotune::noteOff);
+        }
+
         void tick() override
         {
             // Follow the voice: centre the view on the recent notes.
@@ -194,14 +300,17 @@ namespace kord
             ui::drawCard (g, full, 10.0f);
             auto a = full.reduced (1.0f);
             auto keys = a.removeFromLeft (64.0f);
-            auto lo = std::floor (centre - 9.0f), hi = lo + 18.0f;
+            auto lo = lowest(), hi = lo + 18.0f;
             auto toY = [&] (float midi) { return jmap (midi, lo - 0.5f, hi + 0.5f, a.getBottom(), a.getY()); };
-            auto key = roundToInt (proc.value ("key")), scale = roundToInt (proc.value ("scale"));
-            auto* mask = pitchrt::scaleMask (scale);
+            auto key = roundToInt (proc.value ("key"));
+            bool allowed[12];
+            int choice[12];
+            for (int pc = 0; pc < 12; ++pc) { allowed[pc] = proc.noteAllowed (pc); choice[pc] = proc.noteChoice (pc); }
+            auto pcOf = [] (int m) { return (m % 12 + 12) % 12; };
             auto accent = proc.accent();
             for (int m = (int) lo; m <= (int) hi; ++m)
             {
-                auto inScale = mask[((m - key) % 12 + 12) % 12] != 0;
+                auto inScale = allowed[pcOf (m)];
                 auto lane = Rectangle<float> (a.getX(), toY ((float) m + 0.5f), a.getWidth(), toY ((float) m - 0.5f) - toY ((float) m + 0.5f));
                 g.setColour (inScale ? Colours::white.withAlpha (0.045f) : Colours::black.withAlpha (0.25f));
                 g.fillRect (lane);
@@ -217,7 +326,7 @@ namespace kord
                 if (ui::isBlackKey (m)) continue;
                 auto y0 = toY ((float) m + 0.5f + (ui::isBlackKey (m + 1) ? 0.5f : 0.0f)), y1 = toY ((float) m - 0.5f - (ui::isBlackKey (m - 1) ? 0.5f : 0.0f));
                 auto k = Rectangle<float> (keys.getX() + 2.0f, y0, keys.getWidth() - 4.0f, y1 - y0).reduced (0.0f, 0.5f);
-                g.setColour (m == outNote ? accent : Colour (0xffd4d6db));
+                g.setColour (m == outNote ? accent : allowed[pcOf (m)] ? Colour (0xffd4d6db) : Colour (0xff7d8087));
                 g.fillRoundedRectangle (k, 2.0f);
                 g.setColour (Colour (0xff4b4e55));
                 g.setFont (ui::font (9.5f, m % 12 == key));
@@ -230,13 +339,36 @@ namespace kord
                 auto k = Rectangle<float> (keys.getX() + 2.0f, toY ((float) m + 0.5f), keys.getWidth() * 0.58f, toY ((float) m - 0.5f) - toY ((float) m + 0.5f));
                 g.setColour (m == outNote ? accent.darker (0.2f) : Colour (0xff17181b));
                 g.fillRoundedRectangle (k, 2.0f);
+                g.setColour (Colours::black.withAlpha (0.6f));
+                g.drawRoundedRectangle (k, 2.0f, 0.8f);
             }
             for (int m = (int) lo - 1; m <= (int) hi + 1; ++m)
-                if (mask[((m - key) % 12 + 12) % 12] != 0)
+            {
+                auto y = toY ((float) m + 0.5f), h = toY ((float) m - 0.5f) - y;
+                if (m == hoverNote)
+                {
+                    g.setColour (accent.withAlpha (0.35f));
+                    g.fillRect (keys.getX() + 2.0f, y, keys.getWidth() - 4.0f, h);
+                }
+                if (allowed[pcOf (m)])
                 {
                     g.setColour (accent.withAlpha (0.9f));
-                    g.fillRect (keys.getRight() - 3.0f, toY ((float) m + 0.5f) + 1.0f, 3.0f, toY ((float) m - 0.5f) - toY ((float) m + 0.5f) - 2.0f);
+                    g.fillRect (keys.getRight() - 3.0f, y + 1.0f, 3.0f, h - 2.0f);
                 }
+                // Notes you switched yourself: a cross for off, a dot for on
+                auto mark = Point<float> (keys.getX() + 10.0f, y + h * 0.5f);
+                if (choice[pcOf (m)] == Autotune::noteOff)
+                {
+                    g.setColour (Colour (0xffff5a5a));
+                    g.drawLine (mark.x - 4.0f, mark.y - 4.0f, mark.x + 4.0f, mark.y + 4.0f, 2.0f);
+                    g.drawLine (mark.x - 4.0f, mark.y + 4.0f, mark.x + 4.0f, mark.y - 4.0f, 2.0f);
+                }
+                else if (choice[pcOf (m)] == Autotune::noteOn)
+                {
+                    g.setColour (accent);
+                    g.fillEllipse (Rectangle<float> (8.0f, 8.0f).withCentre (mark));
+                }
+            }
             g.restoreState();
             auto draw = [&] (std::array<std::atomic<float>, Autotune::histSize>& h, Colour c, float thick)
             {
@@ -277,11 +409,38 @@ namespace kord
             g.drawText (label, readout, Justification::centred);
             g.setColour (ui::dim());
             g.setFont (ui::font (10.0f, true));
-            g.drawText ("GREY: WHAT YOU SANG    PINK: WHAT COMES OUT", full.reduced (8.0f, 8.0f).withTrimmedLeft (72.0f).removeFromTop (14.0f), Justification::topLeft);
+            g.drawText ("GREY: WHAT YOU SANG    PINK: WHAT COMES OUT    CLICK A KEY TO SWITCH A NOTE ON OR OFF", full.reduced (8.0f, 8.0f).withTrimmedLeft (72.0f).removeFromTop (14.0f), Justification::topLeft);
         }
     private:
         Autotune& proc;
         float centre = 60.0f, centsShown = 0.0f;
+        int hoverNote = -1;
+
+        float lowest() const   { return std::floor (centre - 9.0f); }
+
+        void setNote (int pc, int choice)
+        {
+            if (auto* p = proc.param (Autotune::noteId (pc).toRawUTF8()))
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (p->convertTo0to1 ((float) choice));
+                p->endChangeGesture();
+            }
+            repaint();
+        }
+
+        // The piano key under the mouse as a MIDI note, -1 beside the piano. Black keys lie on top.
+        int noteAt (Point<float> pos) const
+        {
+            auto a = getLocalBounds().toFloat().reduced (1.0f);
+            auto keys = a.removeFromLeft (64.0f);
+            if (! keys.contains (pos)) return -1;
+            auto exact = jmap (pos.y, keys.getBottom(), keys.getY(), lowest() - 0.5f, lowest() + 18.5f);
+            auto m = roundToInt (exact);
+            if (ui::isBlackKey (m) && pos.x > keys.getX() + 2.0f + keys.getWidth() * 0.58f)
+                m += exact >= (float) m ? 1 : -1;      // beside a black key: the white key it lies on
+            return m;
+        }
     };
 
     AudioProcessorEditor* Autotune::createEditor()
@@ -292,8 +451,12 @@ namespace kord
             { "Correction", { { K::bigKnob, "speed", "Retune speed", false, "0 ms: the hard, robotic effect. 40-80 ms: natural." },
                               { K::knob, "amount", "Amount" }, { K::knob, "humanize", "Humanize", false, "Lets long notes breathe a little" },
                               { K::knob, "transpose", "Transpose", true } }, 2.2f },
-            { "Mode", { { K::segments, "mode", "Mode", false, "Best quality: 36 ms delay, for mixing. Low latency: about 15 ms, for recording through it (a little thinner)." } }, 1.6f },
-        }, 1440, 680, 170);
+            { "Feel", { { K::knob, "runs", "Loosen runs", false, "Quick notes: 0 tunes them as fast as Retune speed, higher leaves them more natural" },
+                        { K::knob, "held", "Loosen long", false, "Long notes: 0 tunes them as fast as Retune speed, higher lets them move more" },
+                        { K::knob, "vibrato", "Vibrato", true, "Left: flatter. Middle: Retune speed decides. Right: keeps your own vibrato, at the far right a bit stronger" },
+                        { K::knob, "formant", "Throat", true, "Left: a deeper voice. Right: a smaller one. The notes stay the same" } }, 1.9f },
+            { "Mode", { { K::segments, "mode", "Mode", false, "Best quality: 36 ms delay, for mixing. Low latency: about 15 ms, for recording through it (a little thinner)." } }, 1.75f },
+        }, 1600, 680, 170);
     }
 
     //==========================================================================
@@ -997,6 +1160,9 @@ namespace kord
         dyn::put (at, "key", (float) key); dyn::put (at, "scale", (float) scale);
         dyn::put (at, "speed", speedMs); dyn::put (at, "amount", 100); dyn::put (at, "humanize", 0);
         if (SystemStats::getEnvironmentVariable ("KORD_AT_LOWLAT", {}) == "1") dyn::put (at, "mode", 1);
+        // KORD_AT_SET: more settings, "vibrato=60 formant=-3"
+        for (auto& t : StringArray::fromTokens (SystemStats::getEnvironmentVariable ("KORD_AT_SET", {}), " ", {}))
+            dyn::put (at, t.upToFirstOccurrenceOf ("=", false, false).toRawUTF8(), t.fromFirstOccurrenceOf ("=", false, false).getFloatValue());
         at.setPlayConfigDetails (2, 2, rate, 512);
         at.prepareToPlay (rate, 512);
         MidiBuffer midi;
