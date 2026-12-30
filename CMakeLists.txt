@@ -34,6 +34,52 @@ set(MIXCHIVE_HOSTING_DEFS
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
 #==============================================================================
+# Export transitive header/definition usage requirements from JUCE/Tracktion
+# INTERFACE module targets onto a static library without re-exporting their
+# INTERFACE_SOURCES (so module .cpp files are compiled once in KordCore, not
+# recompiled in every executable that links KordCore).
+function(kord_export_module_headers dst_target)
+    set(queue ${ARGN})
+    set(visited "")
+    while(queue)
+        list(POP_FRONT queue mod)
+        if(NOT TARGET "${mod}")
+            continue()
+        endif()
+        get_target_property(aliased "${mod}" ALIASED_TARGET)
+        if(aliased)
+            set(mod "${aliased}")
+        endif()
+        if(mod IN_LIST visited)
+            continue()
+        endif()
+        list(APPEND visited "${mod}")
+
+        get_target_property(mod_type "${mod}" TYPE)
+        if(NOT mod_type STREQUAL "INTERFACE_LIBRARY")
+            continue()
+        endif()
+
+        get_target_property(inc "${mod}" INTERFACE_INCLUDE_DIRECTORIES)
+        if(inc)
+            target_include_directories(${dst_target} INTERFACE ${inc})
+        endif()
+        get_target_property(defs "${mod}" INTERFACE_COMPILE_DEFINITIONS)
+        if(defs)
+            target_compile_definitions(${dst_target} INTERFACE ${defs})
+        endif()
+        get_target_property(feats "${mod}" INTERFACE_COMPILE_FEATURES)
+        if(feats)
+            target_compile_features(${dst_target} INTERFACE ${feats})
+        endif()
+        get_target_property(deps "${mod}" INTERFACE_LINK_LIBRARIES)
+        if(deps)
+            list(APPEND queue ${deps})
+        endif()
+    endwhile()
+endfunction()
+
+#==============================================================================
 # MixchiveScanner: separate helper process. Scans and stress-tests one plugin
 # at a time, so a crashing or hanging plugin can never take Mixchive down.
 juce_add_gui_app(MixchiveScanner
@@ -52,21 +98,11 @@ target_link_libraries(MixchiveScanner PRIVATE
     juce::juce_recommended_warning_flags)
 
 #==============================================================================
-# Mixchive: the app.
-juce_add_gui_app(Mixchive
-    PRODUCT_NAME "KORD"
-    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/KORD-app-icon.png"
-    BUNDLE_ID "local.mixchive.app"
-    VERSION ${PROJECT_VERSION}
-    DOCUMENT_EXTENSIONS kdp mixchive
-    CAMERA_PERMISSION_ENABLED TRUE
-    CAMERA_PERMISSION_TEXT "KORD films you singing for a Capture video, only when you switch the camera on there."
-    MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "KORD records your vocals from your audio interface."
-    PLUGINHOST_AU ${KORD_HOST_AU})
-
-target_sources(Mixchive PRIVATE
-    Source/App/Main.cpp
+# KordCore: shared app & plugin code linked by both Mixchive and MixchiveTests.
+# OBJECT (not STATIC) so every file-scope static initializer (such as KRD plugin
+# registrations in Source/Kord/*.cpp and Source/Local/*.cpp) is linked into both
+# executables without platform-specific whole-archive flags.
+add_library(KordCore OBJECT
     Source/App/Theme.cpp
     Source/App/AppPaths.cpp
     Source/App/CrashJournal.cpp
@@ -129,12 +165,10 @@ target_sources(Mixchive PRIVATE
     Source/Kord/Space.cpp
     Source/Kord/Analysis.cpp
     Source/Kord/Voice.cpp
-    Source/Kord/AnalogPack.cpp
-    Source/Tests/MixchiveTests.cpp)
+    Source/Kord/AnalogPack.cpp)
 
 # Analog DSP Pack: 14 circuit-modelled compressors and EQs. Source/Kord/AnalogPack.cpp makes KRD plugins of them.
 add_subdirectory(external/analog-dsp-pack EXCLUDE_FROM_ALL)
-target_link_libraries(Mixchive PRIVATE AnalogPack::AnalogPack)
 
 # Local tools (Source/Local/): this machine's own build only. Release builds pass -DKORD_LOCAL_TOOLS=OFF.
 option(KORD_LOCAL_TOOLS "Compile Source/Local/ (this machine's own extras)" ON)
@@ -142,13 +176,13 @@ if(KORD_LOCAL_TOOLS)
     file(GLOB KORD_LOCAL_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Source/Local/*.cpp")
     list(FILTER KORD_LOCAL_SOURCES EXCLUDE REGEX "/\\._")   # macOS resource-fork files on the external drive
     if(KORD_LOCAL_SOURCES)
-        target_sources(Mixchive PRIVATE ${KORD_LOCAL_SOURCES})
+        target_sources(KordCore PRIVATE ${KORD_LOCAL_SOURCES})
     endif()
 endif()
 
 # The parts that talk to the operating system directly.
 if(APPLE)
-    target_sources(Mixchive PRIVATE
+    target_sources(KordCore PRIVATE
         Source/App/AudioUnitInfo.mm
         Source/App/AudioPrefs.mm
         Source/App/TransportKeys.mm
@@ -156,32 +190,43 @@ if(APPLE)
         Source/App/VideoWriter.mm
         Source/App/Camera.mm)
 else()
-    target_sources(Mixchive PRIVATE Source/App/PlatformWindows.cpp Source/App/VideoWriterWindows.cpp)
+    target_sources(KordCore PRIVATE Source/App/PlatformWindows.cpp Source/App/VideoWriterWindows.cpp)
 endif()
-
-target_include_directories(Mixchive PRIVATE Source)
-set_source_files_properties(Source/App/Main.cpp PROPERTIES COMPILE_DEFINITIONS "KORD_VERSION=\"${PROJECT_VERSION}\"")
-target_compile_definitions(Mixchive PRIVATE
-    ${MIXCHIVE_HOSTING_DEFS}
-    TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1)
 
 # The boot screen's logo, compiled into the app (KordAssets::KORDicon_png).
 juce_add_binary_data(KordAssets HEADER_NAME KordAssets.h NAMESPACE KordAssets SOURCES Resources/KORD-icon.png)
 
-target_link_libraries(Mixchive PRIVATE
-    KordAssets
+target_include_directories(KordCore PUBLIC Source)
+target_compile_definitions(KordCore
+    PUBLIC
+        ${MIXCHIVE_HOSTING_DEFS}
+        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1
+    PRIVATE
+        JUCE_STANDALONE_APPLICATION=1)
+
+set(KORD_ENGINE_MODULES
     tracktion::tracktion_core
     tracktion::tracktion_engine
     tracktion::tracktion_graph
     juce::juce_dsp
     juce::juce_audio_devices
     juce::juce_audio_processors
-    juce::juce_audio_utils
-    juce::juce_recommended_config_flags
-    juce::juce_recommended_warning_flags)
+    juce::juce_audio_utils)
+
+target_link_libraries(KordCore
+    PUBLIC
+        KordAssets
+        AnalogPack::AnalogPack
+    PRIVATE
+        ${KORD_ENGINE_MODULES}
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags
+    INTERFACE
+        $<LINK_ONLY:${KORD_ENGINE_MODULES}>)
+kord_export_module_headers(KordCore ${KORD_ENGINE_MODULES})
 
 if(APPLE)
-    target_link_libraries(Mixchive PRIVATE
+    target_link_libraries(KordCore PUBLIC
         "-framework AudioToolbox"
         "-framework IOKit"
         "-framework CoreAudio"
@@ -189,25 +234,24 @@ if(APPLE)
         "-framework AVFoundation"
         "-framework CoreMedia"
         "-framework CoreVideo")
-    target_compile_options(Mixchive PRIVATE -fno-aligned-allocation)
+    target_compile_options(KordCore PUBLIC -fno-aligned-allocation)
     target_compile_options(MixchiveScanner PRIVATE -fno-aligned-allocation)
 endif()
 
 if(MSVC)
-    # Big source files (tests, the edit view) need more sections than MSVC allows by default.
-    target_compile_options(Mixchive PRIVATE /bigobj /utf-8 /Zi)
-    target_link_options(Mixchive PRIVATE /DEBUG /OPT:REF /OPT:ICF)   # a .pdb, so crash stacks show function names
+    # Big source files (the edit view, tests) need more sections than MSVC allows by default.
+    target_compile_options(KordCore PUBLIC /utf-8 /Zi PRIVATE /bigobj)
     target_compile_options(MixchiveScanner PRIVATE /utf-8)
     # Reels: Windows' own video encoder, loaded only when it's used (Windows "N" editions come without it).
-    target_link_libraries(Mixchive PRIVATE mfplat mfreadwrite mfuuid ole32 delayimp)
-    target_link_options(Mixchive PRIVATE /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
+    target_link_libraries(KordCore PUBLIC mfplat mfreadwrite mfuuid ole32 delayimp)
+    target_link_options(KordCore INTERFACE /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
 endif()
 
 # Windows: ASIO (low-latency drivers like Focusrite's) needs Steinberg's ASIO SDK.
 # Pass -DKORD_ASIO_SDK=<folder with common/iasiodrv.h> to turn it on.
 if(WIN32 AND KORD_ASIO_SDK)
-    target_compile_definitions(Mixchive PRIVATE JUCE_ASIO=1)
-    target_include_directories(Mixchive PRIVATE "${KORD_ASIO_SDK}/common")
+    target_compile_definitions(KordCore PUBLIC JUCE_ASIO=1)
+    target_include_directories(KordCore PUBLIC "${KORD_ASIO_SDK}/common")
 endif()
 
 # Linux: enable JACK (including PipeWire's JACK layer) alongside ALSA when libjack dev headers are installed.
@@ -216,9 +260,34 @@ if(UNIX AND NOT APPLE)
     if(PkgConfig_FOUND)
         pkg_check_modules(KORD_JACK QUIET jack)
         if(KORD_JACK_FOUND)
-            target_compile_definitions(Mixchive PRIVATE JUCE_JACK=1)
+            target_compile_definitions(KordCore PUBLIC JUCE_JACK=1)
         endif()
     endif()
+endif()
+
+#==============================================================================
+# Mixchive: the shipping app.
+juce_add_gui_app(Mixchive
+    PRODUCT_NAME "KORD"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/KORD-app-icon.png"
+    BUNDLE_ID "local.mixchive.app"
+    VERSION ${PROJECT_VERSION}
+    DOCUMENT_EXTENSIONS kdp mixchive
+    CAMERA_PERMISSION_ENABLED TRUE
+    CAMERA_PERMISSION_TEXT "KORD films you singing for a Capture video, only when you switch the camera on there."
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "KORD records your vocals from your audio interface."
+    PLUGINHOST_AU ${KORD_HOST_AU})
+
+target_sources(Mixchive PRIVATE Source/App/Main.cpp)
+set_source_files_properties(Source/App/Main.cpp PROPERTIES COMPILE_DEFINITIONS "KORD_VERSION=\"${PROJECT_VERSION}\"")
+target_link_libraries(Mixchive PRIVATE
+    KordCore
+    juce::juce_recommended_config_flags
+    juce::juce_recommended_warning_flags)
+
+if(MSVC)
+    target_link_options(Mixchive PRIVATE /DEBUG /OPT:REF /OPT:ICF)   # a .pdb, so crash stacks show function names
 endif()
 
 add_dependencies(Mixchive MixchiveScanner)
@@ -283,5 +352,45 @@ add_custom_command(TARGET Mixchive POST_BUILD
 endif()   # APPLE
 
 #==============================================================================
-enable_testing()
-add_test(NAME mixchive_unit_tests COMMAND $<TARGET_FILE:Mixchive> --run-tests)
+# MixchiveTests: standalone console test runner driven by CTest.
+include(CTest)
+if(BUILD_TESTING)
+    juce_add_console_app(MixchiveTests
+        PRODUCT_NAME "MixchiveTests"
+        PLUGINHOST_AU ${KORD_HOST_AU})
+
+    target_sources(MixchiveTests PRIVATE
+        Source/Tests/TestMain.cpp
+        Source/Tests/MixchiveTests.cpp)
+
+    target_link_libraries(MixchiveTests PRIVATE
+        KordCore
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+
+    if(MSVC)
+        target_compile_options(MixchiveTests PRIVATE /bigobj)
+        target_link_options(MixchiveTests PRIVATE /DEBUG /OPT:REF /OPT:ICF)
+    endif()
+
+    function(kord_add_test_suite test_id suite_name)
+        add_test(NAME "mixchive.${test_id}"
+            COMMAND $<TARGET_FILE:MixchiveTests> --only "${suite_name}")
+        set_tests_properties("mixchive.${test_id}" PROPERTIES
+            ENVIRONMENT "MIXCHIVE_TEST_FOLDER=_${test_id}")
+    endfunction()
+
+    kord_add_test_suite(naming              "Waves and plugin naming")
+    kord_add_test_suite(catalog             "Plugin catalog save/load")
+    kord_add_test_suite(session_round_trip  "Session save/load round trip")
+    kord_add_test_suite(fl_import           "FL Studio preset import")
+    kord_add_test_suite(session_features    "Editing, routing, presets, automation")
+    kord_add_test_suite(song_structure      "Versions, sections, beat import")
+    kord_add_test_suite(stock_plugins       "KORD stock plugins")
+    kord_add_test_suite(pitch_engine        "Pitch editor engine")
+    kord_add_test_suite(tracking_and_tools  "Tracking and special tools")
+    kord_add_test_suite(reel                "Reel video")
+    kord_add_test_suite(m4a                 "M4a import")
+    kord_add_test_suite(mixer_and_bounce    "Mixer and bounce")
+    kord_add_test_suite(recording           "Recording")
+endif()

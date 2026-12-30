@@ -26,23 +26,17 @@ jobs:
         run: cmake -S . -B build -A x64 -DKORD_LOCAL_TOOLS=OFF
 
       - name: Build
-        run: cmake --build build --config Release --target Mixchive --parallel
+        run: cmake --build build --config Release --target Mixchive MixchiveTests --parallel
 
       - name: Run KORD's tests
-        shell: pwsh
-        run: |
-          $log = "$PWD\kord-tests.log"
-          $p = Start-Process -FilePath build\Mixchive_artefacts\Release\KORD.exe -ArgumentList "--run-tests","--test-log","`"$log`"" -Wait -PassThru
-          if (Test-Path $log) { Get-Content $log }
-          Write-Host "KORD exited with $($p.ExitCode)"
-          exit $p.ExitCode
+        run: ctest --test-dir build -C Release --output-on-failure --parallel
 
       - name: Keep the test log
         if: always()
         uses: actions/upload-artifact@v5
         with:
           name: KORD-test-log
-          path: kord-tests.log
+          path: build/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
 
       - name: Package
