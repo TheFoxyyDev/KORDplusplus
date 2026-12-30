@@ -2,35 +2,22 @@
 
 # KORD
 
+> [!WARNING]
+> This Project was primarily made using generative AI, but checked, tested and reviewed by Humans.
+
 A free, open source DAW made for recording and mixing vocals: loop-record takes and comp them,
 doubles and harmonies, 37 built-in plugins, ten special vocal effects, lyrics with rhymes, a booth
 remote on your phone, stem import, and a mix you can travel back in time through.
 
-**KORD is in early testing.** Expect rough edges, and tell the person who sent you this link what breaks,
-or open an issue here.
+**This is a fork!** This is a personal fork of the original [KORD](https://github.com/nielsrosbergen/KORD-download) Project adding some features I was missing (most importantly Linux support)
 
-## Download
+Features I added: 
 
-Go to **[Releases](../../releases/latest)** and download the file for your computer:
-
-- **Windows 10 / 11 (64-bit):** `KORD-Windows.zip`
-- **Mac (Apple Silicon and Intel, macOS 11 or newer):** `KORD-Mac.zip`
-
-### Installing on Windows
-1. Unzip the folder anywhere (for example Documents\KORD) and keep its files together.
-2. Double-click **KORD.exe**.
-3. Windows may say *"Windows protected your PC"* because KORD isn't signed yet:
-   click **More info**, then **Run anyway**.
-
-### Installing on a Mac
-1. Unzip and drag **KORD** into your Applications folder.
-2. Open it. macOS will say it can't check KORD for malicious software, because KORD isn't
-   signed with an Apple developer ID yet. Click **Done**.
-3. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to KORD.
-   You only need to do this once.
-4. Allow the microphone when KORD asks, or recordings stay silent.
-
-KORD comes with 37 plugins of its own, and also uses your VST3 plugins (and Audio Units on Mac).
+| Feature | Description |
+| --- | --- |
+| Linux Support | you can build KORD on Linux now |
+| Piano editor | coming soon... |
+| Instrument plugins | coming soon... |
 
 ## Building it yourself
 
