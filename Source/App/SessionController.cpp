@@ -8,6 +8,8 @@
 #include <set>
 #include "Theme.h"
 #include "GainStage.h"
+#include "PianoSynth.h"
+#include "../Kord/KordPlugin.h"
 
 namespace mixchive
 {
@@ -1138,6 +1140,7 @@ namespace mixchive
             && dynamic_cast<GainStagePlugin*> (&p) == nullptr
             && dynamic_cast<MasterGuardPlugin*> (&p) == nullptr
             && dynamic_cast<VocalSensePlugin*> (&p) == nullptr
+            && dynamic_cast<PianoSynthPlugin*> (&p) == nullptr
             && dynamic_cast<te::FreezePointPlugin*> (&p) == nullptr;
     }
 
@@ -1172,8 +1175,19 @@ namespace mixchive
                 return {};
             }
 
+            // Instruments sit at slot 0 ahead of audio FX inserts and replace any hidden preview synth.
+            auto effectiveSlot = slot;
+            if (desc.isInstrument && target != nullptr)
+            {
+                if (auto* at = dynamic_cast<te::AudioTrack*> (target))
+                    if (auto* prev = findPianoSynth (*at))
+                        prev->deleteFromParent();
+                if (effectiveSlot < 0)
+                    effectiveSlot = 0;
+            }
+
             // Inserts sit before the channel's fader and meter (and after a return's input), as on any console.
-            pluginListFor (target).insertPlugin (plugin, insertPositionFor (target, slot), nullptr);
+            pluginListFor (target).insertPlugin (plugin, insertPositionFor (target, effectiveSlot), nullptr);
             if (plugin->getOwnerList() == nullptr)
             {
                 error = "This channel can't take more plugins.";
@@ -1729,5 +1743,128 @@ namespace mixchive
         if (edit == nullptr) return nullptr;
         auto guards = edit->getMasterPluginList().getPluginsOfType<MasterGuardPlugin>();
         return guards.isEmpty() ? nullptr : guards.getFirst();
+    }
+
+    PianoSynthPlugin* SessionController::findPianoSynth (te::AudioTrack& track)
+    {
+        auto synths = track.pluginList.getPluginsOfType<PianoSynthPlugin>();
+        return synths.isEmpty() ? nullptr : synths.getFirst();
+    }
+
+    PianoSynthPlugin* SessionController::ensurePianoSynth (te::AudioTrack& track)
+    {
+        if (auto* existing = findPianoSynth (track))
+            return existing;
+
+        // If the track already has another synth (e.g. KRD - Synth or a VST3 instrument), don't stack ours in front of it.
+        for (auto p : track.pluginList.getPlugins())
+            if (p != nullptr && p->isSynth())
+                return nullptr;
+
+        auto plugin = edit->getPluginCache().createNewPlugin (PianoSynthPlugin::xmlTypeName, {});
+        if (plugin == nullptr) return nullptr;
+        track.pluginList.insertPlugin (plugin, 0, nullptr);
+        return dynamic_cast<PianoSynthPlugin*> (plugin.get());
+    }
+
+    te::Plugin* SessionController::findTrackSynth (te::AudioTrack& track)
+    {
+        te::Plugin* fallback = nullptr;
+        for (auto p : track.pluginList.getPlugins())
+        {
+            if (p == nullptr || ! p->isSynth()) continue;
+            if (dynamic_cast<PianoSynthPlugin*> (p) != nullptr)
+                fallback = p;
+            else
+                return p;
+        }
+        return fallback;
+    }
+
+    te::Plugin::Ptr SessionController::ensureTrackSynth (te::AudioTrack& track)
+    {
+        if (auto* existing = findTrackSynth (track))
+            return te::Plugin::Ptr (existing);
+
+        // Prefer KORD's built-in KRD - Synth plugin so Piano Mode has full controls & presets right away.
+        for (auto& info : kord::allPlugins())
+        {
+            if (info.id == "synth")
+            {
+                auto desc = kord::describe (info);
+                auto plugin = edit->getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, desc);
+                if (auto* ext = dynamic_cast<te::ExternalPlugin*> (plugin.get()))
+                {
+                    if (ext->getAudioPluginInstance() != nullptr)
+                    {
+                        track.pluginList.insertPlugin (plugin, insertPositionFor (&track, 0), nullptr);
+                        ensureStages (&track);
+                        return plugin;
+                    }
+                }
+                break;
+            }
+        }
+
+        if (auto* preview = ensurePianoSynth (track))
+            return te::Plugin::Ptr (preview);
+        return {};
+    }
+
+    te::Plugin::Ptr SessionController::setTrackSynth (te::AudioTrack& track, const PluginDescription& desc, String& error)
+    {
+        beginAction ("Set synth to " + desc.name);
+        te::Plugin::Array existingSynths;
+        for (auto p : track.pluginList.getPlugins())
+            if (p != nullptr && p->isSynth())
+                existingSynths.add (p);
+
+        for (auto p : existingSynths)
+            deleteInsert (*p);
+
+        auto added = addPluginTo (desc, &track, 0, error);
+        if (added == nullptr && ! existingSynths.isEmpty())
+            ensureTrackSynth (track);
+        return added;
+    }
+
+    te::MidiClip::Ptr SessionController::addMidiClip (te::AudioTrack& track, double startSeconds, double lengthSeconds, const String& name)
+    {
+        beginAction ("Add MIDI clip");
+        auto start = jmax (0.0, startSeconds);
+        auto len = jmax (0.1, lengthSeconds);
+        auto clipName = name.isNotEmpty() ? name : track.getName() + " MIDI";
+        auto clip = track.insertMIDIClip (clipName,
+                                          { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (start + len) },
+                                          nullptr);
+        if (clip != nullptr)
+        {
+            ensureTrackSynth (track);
+            notifyChanged();
+        }
+        return clip;
+    }
+
+    te::MidiClip::Ptr SessionController::getOrCreateMidiClip (te::AudioTrack& track)
+    {
+        for (auto* c : track.getClips())
+            if (auto* m = dynamic_cast<te::MidiClip*> (c))
+            {
+                ensureTrackSynth (track);
+                return te::MidiClip::Ptr (m);
+            }
+
+        auto barSec = 4.0 * 60.0 / jmax (20.0, getBpm());
+        return addMidiClip (track, 0.0, barSec * 4.0);
+    }
+
+    Array<te::MidiClip*> SessionController::getAllMidiClips()
+    {
+        Array<te::MidiClip*> out;
+        for (auto* t : getTracks())
+            for (auto* c : t->getClips())
+                if (auto* m = dynamic_cast<te::MidiClip*> (c))
+                    out.add (m);
+        return out;
     }
 }

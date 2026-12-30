@@ -4,8 +4,11 @@
 
 namespace mixchive
 {
+    enum class PluginPickerFilter { effectsOnly, instrumentsOnly, all };
+
     // Opens a searchable plugin list next to `anchor`; calls back with the choice.
-    void showPluginPicker (AppContext&, juce::Component& anchor, std::function<void (const juce::PluginDescription&)>);
+    void showPluginPicker (AppContext&, juce::Component& anchor, std::function<void (const juce::PluginDescription&)>,
+                           PluginPickerFilter filter = PluginPickerFilter::effectsOnly);
 
     // Stereo peak meter fed by a Tracktion LevelMeterPlugin (kept alive by the meter).
     class LevelMeter : public juce::Component, public juce::SettableTooltipClient, private juce::Timer

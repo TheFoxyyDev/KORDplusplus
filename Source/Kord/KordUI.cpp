@@ -730,7 +730,11 @@ namespace kord::ui
 
     void KordEditor::timerCallback()
     {
-        if (showMeters) { inMeter.tick(); outMeter.tick(); }
+        if (showMeters)
+        {
+            if (! proc.isInstrumentPlugin()) inMeter.tick();
+            outMeter.tick();
+        }
         tick();
     }
 
@@ -750,10 +754,10 @@ namespace kord::ui
         content = r.reduced (12, 10);
 
         auto f = footer.reduced (22, 12);
-        if (inKnob)  inKnob->setBounds (f.removeFromLeft (64));
-        f.removeFromLeft (6);
-        inMeter.setBounds (f.removeFromLeft (showMeters ? 22 : 0));
-        inMeter.setVisible (showMeters);
+        const bool showIn = showMeters && ! proc.isInstrumentPlugin();
+        if (inKnob)  { inKnob->setBounds (f.removeFromLeft (64)); f.removeFromLeft (6); }
+        inMeter.setBounds (f.removeFromLeft (showIn ? 22 : 0));
+        inMeter.setVisible (showIn);
         if (outKnob) outKnob->setBounds (f.removeFromRight (64));
         f.removeFromRight (6);
         outMeter.setBounds (f.removeFromRight (showMeters ? 22 : 0));

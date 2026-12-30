@@ -40,6 +40,8 @@
 #include "App/SpecialTools.h"
 #include "App/Reel.h"
 #include "App/VideoWriter.h"
+#include "App/PianoSynth.h"
+#include "App/PianoRollView.h"
 
 namespace mixchive
 {
@@ -3316,13 +3318,44 @@ namespace mixchive
                     auto p = make (d.fileOrIdentifier);
                     expect (p != nullptr, d.name + " creates");
                     if (p == nullptr) continue;
-                    auto out = run (*p, -1.0f, 0.25f, 0.5);
+                    AudioBuffer<float> out;
+                    if (d.isInstrument)
+                    {
+                        out.setSize (2, 24000);
+                        out.clear();
+                        AudioBuffer<float> block (2, 512);
+                        for (int start = 0; start < out.getNumSamples(); start += 512)
+                        {
+                            auto len = jmin (512, out.getNumSamples() - start);
+                            AudioBuffer<float> b (block.getArrayOfWritePointers(), 2, len);
+                            b.clear();
+                            MidiBuffer midi;
+                            if (start == 0)
+                            {
+                                midi.addEvent (MidiMessage::noteOn (1, 60, 0.85f), 0);
+                                midi.addEvent (MidiMessage::noteOn (1, 64, 0.80f), 0);
+                                midi.addEvent (MidiMessage::noteOn (1, 67, 0.80f), 0);
+                            }
+                            else if (start == 18432)
+                            {
+                                midi.addEvent (MidiMessage::noteOff (1, 60), 0);
+                                midi.addEvent (MidiMessage::noteOff (1, 64), 0);
+                                midi.addEvent (MidiMessage::noteOff (1, 67), 0);
+                            }
+                            p->processBlock (b, midi);
+                            for (int c = 0; c < 2; ++c) out.copyFrom (c, start, b, c, 0, len);
+                        }
+                    }
+                    else
+                    {
+                        out = run (*p, -1.0f, 0.25f, 0.5);
+                    }
                     bool finite = true;
                     for (int c = 0; c < 2; ++c)
                         for (int i = 0; i < out.getNumSamples(); ++i)
                             finite = finite && std::isfinite (out.getSample (c, i));
                     expect (finite, d.name + " output is finite");
-                    expect (rmsDb (out, 12000, 24000) > -60.0f, d.name + " passes audio");
+                    expect (rmsDb (out, 1024, 18000) > -60.0f, d.name + (d.isInstrument ? " plays MIDI audio" : " passes audio"));
 
                     // Change every parameter a little, save, load into a fresh copy, compare.
                     for (auto* q : p->getParameters()) q->setValueNotifyingHost (jlimit (0.0f, 1.0f, q->getValue() * 0.7f + 0.13f));
@@ -3579,6 +3612,38 @@ namespace mixchive
                                               + 0.6f * std::sin (6.2831853f * 3000.0f * t)) + 0.02f * (rnd.nextFloat() * 2.0f - 1.0f);
                             io.setSample (0, i, v); io.setSample (1, i, v);
                         }
+                        if (info.isInstrument)
+                        {
+                            io.clear();
+                            for (int start = 0; start < io.getNumSamples(); start += 512)
+                            {
+                                AudioBuffer<float> blk (io.getArrayOfWritePointers(), io.getNumChannels(), start, jmin (512, io.getNumSamples() - start));
+                                MidiBuffer midi;
+                                if (start == 0)
+                                {
+                                    midi.addEvent (MidiMessage::noteOn (1, 48, 0.85f), 0);
+                                    midi.addEvent (MidiMessage::noteOn (1, 60, 0.85f), 0);
+                                }
+                                else if (start == 48128)
+                                {
+                                    midi.addEvent (MidiMessage::noteOff (1, 48), 0);
+                                    midi.addEvent (MidiMessage::noteOff (1, 60), 0);
+                                }
+                                p->processBlock (blk, midi);
+                            }
+                            bool finite = true;
+                            for (int c = 0; c < 2; ++c)
+                                for (int i = 0; i < io.getNumSamples(); ++i)
+                                    finite = finite && std::isfinite (io.getSample (c, i));
+                            auto outDb = rmsDb (io, 1024, 48000);
+                            auto peak = io.getMagnitude (0, io.getNumSamples());
+                            expect (finite, info.id + " / " + e.name + " outputs broken audio");
+                            expect (outDb > -48.0f && peak < 4.0f,
+                                    info.id + " / " + e.name + ": " + String (outDb, 1) + " dB out, peak " + String (peak, 2));
+                            ++total;
+                            continue;
+                        }
+
                         auto inDb = rmsDb (io, 24000, 72000);
                         render (*p, io);
                         bool finite = true;
@@ -5927,6 +5992,207 @@ namespace mixchive
         te::Engine& engine;
     };
 
+    struct PianoRollTests : public UnitTest
+    {
+        explicit PianoRollTests (te::Engine& e) : UnitTest ("Piano roll", "Mixchive"), engine (e) {}
+        te::Engine& engine;
+
+        void runTest() override
+        {
+            auto dir = testDir().getChildFile ("PianoRoll"); dir.deleteRecursively(); dir.createDirectory();
+            PluginCatalog catalog (dir.getChildFile ("cat.xml"), dir.getChildFile ("res.xml"));
+            SessionController s (engine, catalog, dir.getChildFile ("Untitled"), true);
+            String err;
+
+            beginTest ("MIDI clip attaches KRD - Synth, renders audio across modes, survives save/reload, and edits cleanly");
+            catalog.setStockPlugins (kord::allDescriptions());
+            expect (! catalog.getInstruments().isEmpty(), "catalog exposes stock instruments");
+            auto* track = s.addTrack ("Keys");
+            expect (track != nullptr);
+            auto clip = s.addMidiClip (*track, 0.0, 2.0, "Melody");
+            expect (clip != nullptr);
+            auto* synthPlugin = s.findTrackSynth (*track);
+            expect (synthPlugin != nullptr, "KRD - Synth attached automatically");
+            expect (synthPlugin != nullptr && synthPlugin->getName() == "KRD - Synth", "uses KRD - Synth plugin");
+            expect (s.getInsertsFor (track).contains (synthPlugin), "KRD - Synth appears as editable track insert");
+
+            auto& um = s.getEdit().getUndoManager();
+            s.beginAction ("Add chord");
+            clip->getSequence().addNote (60, te::BeatPosition::fromBeats (0.12), te::BeatDuration::fromBeats (1.0), 100, 0, &um);
+            clip->getSequence().addNote (64, te::BeatPosition::fromBeats (0.52), te::BeatDuration::fromBeats (1.0), 100, 0, &um);
+            clip->getSequence().addNote (67, te::BeatPosition::fromBeats (1.05), te::BeatDuration::fromBeats (1.0), 100, 0, &um);
+            expectEquals (clip->getSequence().getNumNotes(), 3);
+
+            // Render to WAV: KRD - Synth produces audible sound
+            auto wav = dir.getChildFile ("keys.wav");
+            expect (s.renderMasterTo (wav), "MIDI clip renders to WAV");
+            expect (wav.existsAsFile() && filePeak (wav) > 0.05f, "rendered MIDI has audible audio");
+
+            // Test every KRD - Synth mode directly (Grand, E-Piano, Synth, Pad, Pluck, 808 Bass) + sustain pedal + audition
+            {
+                auto inst = kord::createInstance ("KORD:synth");
+                auto* ks = dynamic_cast<kord::KordProcessor*> (inst.get());
+                expect (ks != nullptr && ks->isInstrumentPlugin() && ks->acceptsMidi());
+                if (ks != nullptr)
+                {
+                    ks->setPlayConfigDetails (2, 2, 48000.0, 512);
+                    ks->prepareToPlay (48000.0, 512);
+                    for (int mode = 0; mode < 6; ++mode)
+                    {
+                        if (auto* mp = ks->param ("mode")) mp->setValueNotifyingHost (mp->convertTo0to1 ((float) mode));
+                        AudioBuffer<float> buf (2, 512);
+                        float peak = 0.0f;
+                        bool finite = true;
+                        for (int b = 0; b < 32; ++b)
+                        {
+                            buf.clear();
+                            MidiBuffer midi;
+                            if (b == 0) midi.addEvent (MidiMessage::noteOn (1, mode == 5 ? 36 : 60, 0.9f), 0);
+                            if (b == 12) midi.addEvent (MidiMessage::controllerEvent (1, 64, 127), 0);
+                            if (b == 16) midi.addEvent (MidiMessage::noteOff (1, mode == 5 ? 36 : 60), 0);
+                            if (b == 24) midi.addEvent (MidiMessage::controllerEvent (1, 64, 0), 0);
+                            ks->processBlock (buf, midi);
+                            peak = jmax (peak, buf.getMagnitude (0, buf.getNumSamples()));
+                            for (int c = 0; c < 2; ++c)
+                                for (int i = 0; i < buf.getNumSamples(); ++i)
+                                    finite = finite && std::isfinite (buf.getSample (c, i));
+                        }
+                        expect (finite, "KRD - Synth mode " + String (mode) + " finite");
+                        expect (peak > 0.02f, "KRD - Synth mode " + String (mode) + " audible");
+                    }
+
+                    // Audition FIFO produces sound without MIDI buffer
+                    ks->auditionNoteOn (64, 0.85f);
+                    AudioBuffer<float> aud (2, 512);
+                    MidiBuffer emptyMidi;
+                    ks->processBlock (aud, emptyMidi);
+                    expect (aud.getMagnitude (0, 512) > 0.01f, "KRD - Synth live audition works");
+                    ks->auditionAllOff();
+                }
+            }
+
+            // PianoRollView UI: quantize, transpose, snapshot render
+            ScanCoordinator scanner (catalog);
+            AcceptanceRunner acceptance (catalog);
+            AppContext ctx { engine, catalog, s, scanner, acceptance, [] (const String&) {}, {}, {}, {}, {}, {}, {} };
+            PianoRollView pr (ctx, clip.get());
+            pr.setSize (1100, 620);
+            pr.quantizeNotes();
+            expectWithinAbsoluteError (clip->getSequence().getNote (0)->getStartBeat().inBeats(), 0.0, 0.01);
+            expectWithinAbsoluteError (clip->getSequence().getNote (1)->getStartBeat().inBeats(), 0.5, 0.01);
+            expectWithinAbsoluteError (clip->getSequence().getNote (2)->getStartBeat().inBeats(), 1.0, 0.01);
+
+            pr.pianoKey (KeyPress ('a', ModifierKeys::commandModifier, 0));   // select all
+            pr.transposeSelected (2);
+            expectEquals (clip->getSequence().getNote (0)->getNoteNumber(), 62);
+            expectEquals (clip->getSequence().getNote (1)->getNoteNumber(), 66);
+            expectEquals (clip->getSequence().getNote (2)->getNoteNumber(), 69);
+
+            auto shot = pr.createComponentSnapshot (pr.getLocalBounds());
+            expect (shot.isValid() && shot.getWidth() == 1100 && shot.getHeight() == 620);
+
+            // Save and reload .kdp: MIDI clip + notes + KRD - Synth persist
+            auto file = dir.getChildFile ("Song.kdp");
+            expect (s.saveAs (file, err), err);
+            SessionController reloaded (engine, catalog, dir.getChildFile ("Untitled2"), true);
+            expect (reloaded.openSession (file, err), err);
+            auto clips = reloaded.getAllMidiClips();
+            expectEquals (clips.size(), 1);
+            if (! clips.isEmpty())
+            {
+                expectEquals (clips[0]->getSequence().getNumNotes(), 3);
+                expectEquals (clips[0]->getSequence().getNote (0)->getNoteNumber(), 62);
+                auto* reloadedSynth = reloaded.findTrackSynth (*clips[0]->getAudioTrack());
+                expect (reloadedSynth != nullptr && reloadedSynth->getName() == "KRD - Synth");
+            }
+
+            beginTest ("FL Piano Roll tools: tool switching, slice, chop, legato, strum, flam, arp, flip, humanize, scale snap");
+            {
+                auto flClip = s.addMidiClip (*track, 4.0, 4.0, "FL Tools");
+                expect (flClip != nullptr);
+                PianoRollView flPr (ctx, flClip.get());
+                flPr.setSize (1100, 620);
+
+                // Keyboard tool shortcuts
+                flPr.pianoKey (KeyPress ('b', 0, 'b')); expect (flPr.getTool() == PianoRollView::Tool::paint);
+                flPr.pianoKey (KeyPress ('c', 0, 'c')); expect (flPr.getTool() == PianoRollView::Tool::slice);
+                flPr.pianoKey (KeyPress ('t', 0, 't')); expect (flPr.getTool() == PianoRollView::Tool::mute);
+                flPr.pianoKey (KeyPress ('y', 0, 'y')); expect (flPr.getTool() == PianoRollView::Tool::scrub);
+                flPr.pianoKey (KeyPress ('p', 0, 'p')); expect (flPr.getTool() == PianoRollView::Tool::draw);
+
+                auto& seq = flClip->getSequence();
+                // Slice a 2-beat note at beat 1.0 -> 2 notes
+                seq.addNote (60, te::BeatPosition::fromBeats (0.0), te::BeatDuration::fromBeats (2.0), 100, 0, &um);
+                flPr.sliceNotesAt (1.0);
+                expectEquals (seq.getNumNotes(), 2);
+                expectWithinAbsoluteError (seq.getNote (0)->getLengthBeats().inBeats(), 1.0, 0.01);
+
+                // Quick Legato: connect a 0.25-beat note at 0.0 to note at 1.0
+                seq.clear (&um);
+                seq.addNote (60, te::BeatPosition::fromBeats (0.0), te::BeatDuration::fromBeats (0.25), 100, 0, &um);
+                seq.addNote (64, te::BeatPosition::fromBeats (1.0), te::BeatDuration::fromBeats (0.5), 100, 0, &um);
+                flPr.quickLegato();
+                expectWithinAbsoluteError (seq.getNote (0)->getLengthBeats().inBeats(), 1.0, 0.01);
+
+                // Chop: a 1-beat note into four 1/16 notes (0.25 beat each)
+                seq.clear (&um);
+                seq.addNote (72, te::BeatPosition::fromBeats (0.0), te::BeatDuration::fromBeats (1.0), 100, 0, &um);
+                flPr.chopNotes (0.25);
+                expectEquals (seq.getNumNotes(), 4);
+
+                // Strum + Arpeggiate a C major chord
+                seq.clear (&um);
+                for (int p : { 60, 64, 67 })
+                    seq.addNote (p, te::BeatPosition::fromBeats (0.0), te::BeatDuration::fromBeats (2.0), 100, 0, &um);
+                flPr.strumNotes (0.0625, false, 0.1f);
+                expect (seq.getNote (1)->getStartBeat().inBeats() > seq.getNote (0)->getStartBeat().inBeats());
+                expect (seq.getNote (2)->getStartBeat().inBeats() > seq.getNote (1)->getStartBeat().inBeats());
+
+                seq.clear (&um);
+                for (int p : { 60, 64, 67 })
+                    seq.addNote (p, te::BeatPosition::fromBeats (0.0), te::BeatDuration::fromBeats (1.5), 100, 0, &um);
+                flPr.arpeggiateNotes (PianoRollView::ArpMode::up, 0.5);
+                expectEquals (seq.getNumNotes(), 3);
+                expectEquals (seq.getNote (0)->getNoteNumber(), 60);
+                expectEquals (seq.getNote (1)->getNoteNumber(), 64);
+                expectEquals (seq.getNote (2)->getNoteNumber(), 67);
+
+                // Flam adds grace note
+                seq.clear (&um);
+                seq.addNote (60, te::BeatPosition::fromBeats (1.0), te::BeatDuration::fromBeats (0.5), 100, 0, &um);
+                flPr.flamNotes (0.125, 0.65f);
+                expectEquals (seq.getNumNotes(), 2);
+
+                // Flip vertically: (60 @ 0.0, 67 @ 1.0) -> (67 @ 0.0, 60 @ 1.0)
+                seq.clear (&um);
+                seq.addNote (60, te::BeatPosition::fromBeats (0.0), te::BeatDuration::fromBeats (0.5), 100, 0, &um);
+                seq.addNote (67, te::BeatPosition::fromBeats (1.0), te::BeatDuration::fromBeats (0.25), 100, 0, &um);
+                flPr.flipNotes (false, true);
+                expectEquals (seq.getNote (0)->getNoteNumber(), 67);
+                expectEquals (seq.getNote (1)->getNoteNumber(), 60);
+
+                // Flip horizontally: (67 @ 0.0 len 0.5, 60 @ 1.0 len 0.25) -> (60 @ 0.0 len 0.25, 67 @ 0.75 len 0.5)
+                flPr.flipNotes (true, false);
+                expectEquals (seq.getNote (0)->getNoteNumber(), 60);
+                expectWithinAbsoluteError (seq.getNote (0)->getStartBeat().inBeats(), 0.0, 0.01);
+                expectEquals (seq.getNote (1)->getNoteNumber(), 67);
+                expectWithinAbsoluteError (seq.getNote (1)->getStartBeat().inBeats(), 0.75, 0.01);
+
+                // Snap to song key (C major: C#4 -> C4 or D4)
+                s.setKey (0, false);
+                seq.clear (&um);
+                seq.addNote (61, te::BeatPosition::fromBeats (0.0), te::BeatDuration::fromBeats (0.5), 100, 0, &um);
+                flPr.snapNotesToScale();
+                expect (seq.getNote (0)->getNoteNumber() == 60 || seq.getNote (0)->getNoteNumber() == 62);
+
+                // Humanize keeps valid velocities & non-negative times
+                flPr.humanizeNotes (12, 0.03);
+                expect (seq.getNote (0)->getVelocity() >= 1 && seq.getNote (0)->getVelocity() <= 127);
+                expect (seq.getNote (0)->getStartBeat().inBeats() >= 0.0);
+            }
+        }
+    };
+
     int runMixchiveTests (te::Engine& engine)
     {
         testDir().deleteRecursively();
@@ -5952,11 +6218,13 @@ namespace mixchive
             tests.add (&realPlugins);
         ReelTests reelTests (engine);
         M4aTests m4aTests (engine);
+        PianoRollTests pianoRollTests (engine);
         RecordingTests recording (engine);   // last: it switches the engine to a virtual audio device
         tests.add (&recording);
 
         TrackingAndToolsTests trackingAndTools (engine);
         tests.insert (0, &trackingAndTools);
+        tests.insert (0, &pianoRollTests);
         tests.insert (0, &reelTests);
         tests.insert (0, &m4aTests);
         MixerAndBounceTests mixerAndBounce (engine);

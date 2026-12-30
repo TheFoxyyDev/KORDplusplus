@@ -223,6 +223,14 @@ namespace kord::presets
                     { "Master: air",                             "b5=HS,14000,1.5,0.7" },
                     { "Lo-fi: muffled",                          "b1=LC,200,0,0.71 b6=HC,4000,0,0.71" },
                 } },
+                { "synth", {
+                    { "Piano: Dark Lo-Fi Keys",                  "mode=0 tone=22 detune=34 sub=30 cutoff=2600 res=6 fenv=12 attack=8 decay=900 sustain=22 release=480 drive=18 chorus=24 space=35 mono=0" },
+                    { "Keys: Vintage Wurli",                     "mode=1 tone=64 detune=14 sub=18 cutoff=5400 res=14 fenv=30 attack=2 decay=880 sustain=32 release=280 drive=24 chorus=28 space=22 mono=0" },
+                    { "Synth: Wide Detuned Saw",                 "mode=2 wave=2 tone=66 detune=76 sub=30 cutoff=5800 res=22 fenv=42 attack=10 decay=380 sustain=75 release=260 drive=18 chorus=50 space=28 mono=0" },
+                    { "Pad: Dark Ambient Swell",                 "mode=3 wave=1 tone=36 detune=62 sub=45 cutoff=1800 res=16 fenv=28 attack=520 decay=1400 sustain=86 release=1600 drive=10 chorus=68 space=62 mono=0" },
+                    { "Pluck: Melodic Mallet",                   "mode=4 wave=0 tone=62 detune=24 sub=12 cutoff=8200 res=12 fenv=48 attack=1 decay=360 sustain=8 release=420 drive=8 chorus=30 space=42 mono=0" },
+                    { "808 & Bass: Punchy Sub",                  "mode=5 wave=0 tone=60 detune=0 sub=85 cutoff=1100 res=10 fenv=18 attack=1 decay=1100 sustain=35 release=180 drive=36 chorus=0 space=0 glide=40 mono=1" },
+                } },
             };
             return lib;
         }

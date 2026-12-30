@@ -21,6 +21,7 @@ namespace mixchive
         std::function<void()> themeEdited;                               // live preview of edits
         std::function<juce::String()> currentThemeName;
         std::function<void()> openSpecialTools;                          // the Special tools screen
+        std::function<void (te::MidiClip*)> openPianoRoll;               // switch to the Piano Roll on this clip
     };
 
     // Asks, then deletes the project's Trash folder (deleted takes) for good.

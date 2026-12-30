@@ -4,6 +4,7 @@
 #include "SongChecklist.h"
 #include "MasterScope.h"
 #include "MainComponent.h"
+#include "PianoRollView.h"
 #include "LocalTools.h"
 #include "HelpCenter.h"
 #include "CrashJournal.h"
@@ -160,6 +161,17 @@ namespace mixchive
                     p.addRoundedRectangle (fx - 2.5f, y + (i == 0 ? 2.0f : i == 1 ? 8.0f : 5.0f), 6.5f, 4.0f, 1.0f);
                 }
                 break;
+            case Icon::pianoRoll:   // piano keys
+            {
+                Path frame;
+                frame.addRoundedRectangle (x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, 1.5f);
+                g.strokePath (frame, PathStrokeType (1.4f));
+                for (int i = 1; i < 4; ++i)
+                    g.drawVerticalLine (roundToInt (x + 1.0f + (w - 2.0f) * (float) i / 4.0f), y + 1.0f, y + h - 1.0f);
+                for (int i : { 0, 1, 2 })
+                    p.addRectangle (x + 3.2f + i * 4.0f, y + 1.5f, 2.4f, (h - 3.0f) * 0.56f);
+                break;
+            }
             case Icon::master: // stereo meter
                 p.addRoundedRectangle (x + 4.0f, y + 4.0f, 4.0f, h - 4.0f, 1.0f);
                 p.addRoundedRectangle (x + 10.0f, y + 1.0f, 4.0f, h - 1.0f, 1.0f);
@@ -334,6 +346,11 @@ namespace mixchive
         ctx.useTheme = [this] (const String& name) { useTheme (name); };
         ctx.currentThemeName = [this] { return themeName; };
         ctx.openSpecialTools = [this] { showSpecialMenu(); };
+        ctx.openPianoRoll = [this] (te::MidiClip* clip)
+        {
+            activeMidiClipId = clip != nullptr ? clip->itemID : te::EditItemID {};
+            showPage (pianoRollPage);
+        };
         ctx.themeEdited = [this] { lookRefreshPending = true; };
 
         // Theme first, so every view is built in it.
@@ -445,9 +462,9 @@ namespace mixchive
 
         struct PageButton { ToolbarTab* tab; int page; const char* id; };
         for (auto pb : { PageButton { &editTab, editPage, "edit" }, PageButton { &mixTab, mixPage, "mix" },
-                         PageButton { &masterTab, masterPage, "master" }, PageButton { &pluginsTab, pluginsPage, "plugins" },
-                         PageButton { &diagnosticsTab, diagnosticsPage, "tests" }, PageButton { &audioTab, audioPage, "audio" },
-                         PageButton { &themesTab, themesPage, "themes" } })
+                         PageButton { &pianoRollTab, pianoRollPage, "piano" }, PageButton { &masterTab, masterPage, "master" },
+                         PageButton { &pluginsTab, pluginsPage, "plugins" }, PageButton { &diagnosticsTab, diagnosticsPage, "tests" },
+                         PageButton { &audioTab, audioPage, "audio" }, PageButton { &themesTab, themesPage, "themes" } })
         {
             pb.tab->id = pb.id;
             pb.tab->onClick = [this, p = pb.page] { if (p == audioPage) showAudioPreferences(); else showPage (p); };
@@ -518,6 +535,14 @@ namespace mixchive
         switch (p)
         {
             case mixPage:         return std::make_unique<MixView> (ctx);
+            case pianoRollPage:
+            {
+                te::MidiClip* target = nullptr;
+                if (activeMidiClipId.isValid())
+                    for (auto* c : session.getAllMidiClips())
+                        if (c != nullptr && c->itemID == activeMidiClipId) { target = c; break; }
+                return std::make_unique<PianoRollView> (ctx, target);
+            }
             case masterPage:      return std::make_unique<MasterView> (ctx);
             case pluginsPage:     return std::make_unique<PluginBrowserView> (ctx);
             case diagnosticsPage: return std::make_unique<AcceptanceView> (ctx);
@@ -547,10 +572,10 @@ namespace mixchive
         if (startScreen != nullptr) startScreen->toFront (true);   // a page switch never covers the start screen
         if (templateManager != nullptr) templateManager->toFront (true);
 
-        for (auto* t : { &editTab, &mixTab, &masterTab, &pluginsTab, &diagnosticsTab, &audioTab, &themesTab })
+        for (auto* t : { &editTab, &mixTab, &pianoRollTab, &masterTab, &pluginsTab, &diagnosticsTab, &audioTab, &themesTab })
             t->setToggleState (false, dontSendNotification);
-        ToolbarTab* tabs[] = { &editTab, &mixTab, &masterTab, &pluginsTab, &diagnosticsTab, &audioTab, &themesTab };
-        tabs[jlimit (0, 6, p)]->setToggleState (true, dontSendNotification);
+        ToolbarTab* tabs[] = { &editTab, &mixTab, &pianoRollTab, &masterTab, &pluginsTab, &diagnosticsTab, &audioTab, &themesTab };
+        tabs[jlimit (0, 7, p)]->setToggleState (true, dontSendNotification);
 
         resized();
     }
@@ -1512,6 +1537,11 @@ namespace mixchive
         }
         if (key == KeyPress ('l', ModifierKeys::commandModifier, 0))
         {
+            if (auto* pr = dynamic_cast<PianoRollView*> (page.get()))
+            {
+                pr->quickLegato();
+                return true;
+            }
             if (currentPage != editPage) showPage (editPage);
             if (auto* ev = dynamic_cast<EditView*> (page.get())) ev->toggleLyrics();
             return true;
@@ -1535,8 +1565,11 @@ namespace mixchive
         if (key.getTextCharacter() == '?')                               { showShortcuts(); return true; }
         if (key == KeyPress ('c', 0, 'c') || key == KeyPress ('v', 0, 'v'))
         {
-            if (auto* ev = dynamic_cast<EditView*> (page.get())) ev->setTool (key.getKeyCode() == 'c' || key.getKeyCode() == 'C');
-            return true;
+            if (auto* ev = dynamic_cast<EditView*> (page.get()))
+            {
+                ev->setTool (key.getKeyCode() == 'c' || key.getKeyCode() == 'C');
+                return true;
+            }
         }
         if (key == KeyPress ('x', 0, 'x'))
         {
@@ -1546,13 +1579,16 @@ namespace mixchive
         if (key == KeyPress ('=', ModifierKeys::commandModifier, 0))     { showPage (currentPage == mixPage ? editPage : mixPage); return true; }
         if (key == KeyPress ('1', ModifierKeys::commandModifier, 0))     { showPage (editPage); return true; }
         if (key == KeyPress ('2', ModifierKeys::commandModifier, 0))     { showPage (mixPage); return true; }
+        if (key == KeyPress ('3', ModifierKeys::commandModifier, 0))     { showPage (pianoRollPage); return true; }
+        if (key == KeyPress ('4', ModifierKeys::commandModifier, 0))     { showPage (masterPage); return true; }
 
         if (key == KeyPress ('s', ModifierKeys::commandModifier, 0))     { saveFile (false); return true; }
         if (key == KeyPress ('s', ModifierKeys::commandModifier | ModifierKeys::shiftModifier, 0)) { saveFile (true); return true; }
         if (key == KeyPress ('o', ModifierKeys::commandModifier, 0))     { openFile(); return true; }
         if (key == KeyPress ('t', ModifierKeys::commandModifier | ModifierKeys::altModifier, 0)) { session.addTrack(); return true; }
-        // Clip shortcuts (Cmd+C, Cmd+V, Delete...) also after a click on a toolbar button
+        // Clip / Piano Roll shortcuts (Cmd+C, Cmd+V, Delete...) also after a click on a toolbar button
         if (auto* ev = dynamic_cast<EditView*> (page.get())) return ev->playlistKey (key);
+        if (auto* pr = dynamic_cast<PianoRollView*> (page.get())) return pr->pianoKey (key);
         return false;
     }
 
@@ -1866,7 +1902,7 @@ namespace mixchive
             { "Welcome to KORD", "A one-minute tour of where everything is. Use Next, or the arrow keys. Esc ends the tour.", {}, {} },
             { "Start screen", "Click the KORD logo for a new session, your templates and your recent songs.",
               [this] { return logoButton.getBounds(); }, {} },
-            { "Edit and Mix", "Edit is the playlist where you record and arrange. Mix is the mixer. Cmd+1 and Cmd+2 switch.", well ("views"), {} },
+            { "Edit, Mix and Piano", "Edit is the playlist where you record and arrange. Mix is the mixer. Piano is the Piano Roll. Cmd+1, 2 and 3 switch.", well ("views"), {} },
             { "Transport", "Play, stop, record and loop. TRACKING gives you the lowest delay while you record, at the same volume.", well ("transport"), {} },
             { "Counter, tempo and key", "Where you are in the song. Click TAP along with the beat to set the BPM; click the key to change it.", well ("counter"), {} },
             { "Meters", "MASTER shows what the mix plays. VOCAL tells you if the lead vocal is buried, sitting well or too loud.", meters, {} },
@@ -2039,7 +2075,7 @@ namespace mixchive
     //== Customizable toolbar ====================================================
     Array<ToolbarTab*> MainComponent::allTabs()
     {
-        return { &editTab, &mixTab, &masterTab, &pluginsTab, &diagnosticsTab, &audioTab, &themesTab, &saveTab, &bounceTab, &helpTab };
+        return { &editTab, &mixTab, &pianoRollTab, &masterTab, &pluginsTab, &diagnosticsTab, &audioTab, &themesTab, &saveTab, &bounceTab, &helpTab };
     }
 
     ToolbarTab* MainComponent::tabById (const String& id)
@@ -2060,7 +2096,7 @@ namespace mixchive
                     out.add (id);
             return out;
         };
-        viewTabs = valid (StringArray::fromTokens (settings.getValue ("toolbarViews", "edit,mix"), ",", {}));
+        viewTabs = valid (StringArray::fromTokens (settings.getValue ("toolbarViews", "edit,mix,piano"), ",", {}));
         toolTabs = valid (StringArray::fromTokens (settings.getValue ("toolbarTools", "save,bounce,plugins,audio,themes,tests,help"), ",", {}));
         for (auto& id : viewTabs)
             toolTabs.removeString (id);

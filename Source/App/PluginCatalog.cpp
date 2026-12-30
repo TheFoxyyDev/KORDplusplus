@@ -292,6 +292,15 @@ namespace mixchive
         return result;
     }
 
+    Array<PluginDescription> PluginCatalog::getInstruments() const
+    {
+        Array<PluginDescription> result;
+        for (auto& d : getPreferredPlugins (false))
+            if (d.isInstrument)
+                result.add (d);
+        return result;
+    }
+
     std::optional<PluginDescription> PluginCatalog::findByUid (const String& uid) const
     {
         for (auto& d : getAllPlugins())

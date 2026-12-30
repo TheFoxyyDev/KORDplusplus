@@ -4,6 +4,7 @@
 
 namespace mixchive
 {
+    class PianoSynthPlugin;
     // Owns the open session (a Tracktion Edit) and everything about saving it:
     // explicit saves, autosave every minute, and a versioned backup of the
     // previous file each time you save.
@@ -140,6 +141,14 @@ namespace mixchive
         void setCollapsed (te::Track&, bool);
         bool addAudioFile (const juce::File&, te::AudioTrack* trackOrNullForNew, double startSeconds, juce::String& error,
                            te::FolderTrack* busForNewTrack = nullptr);
+        te::MidiClip::Ptr addMidiClip (te::AudioTrack&, double startSeconds, double lengthSeconds, const juce::String& name = {});
+        te::MidiClip::Ptr getOrCreateMidiClip (te::AudioTrack&);
+        juce::Array<te::MidiClip*> getAllMidiClips();
+        PianoSynthPlugin* findPianoSynth (te::AudioTrack&);
+        PianoSynthPlugin* ensurePianoSynth (te::AudioTrack&);
+        te::Plugin* findTrackSynth (te::AudioTrack&);
+        te::Plugin::Ptr ensureTrackSynth (te::AudioTrack&);
+        te::Plugin::Ptr setTrackSynth (te::AudioTrack&, const juce::PluginDescription&, juce::String& error);
         double getBpm();
         void setBpm (double);
         void notifyChanged()                              { updateAllCrossfades(); sendChangeMessage(); }

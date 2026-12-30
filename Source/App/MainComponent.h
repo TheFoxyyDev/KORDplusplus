@@ -33,7 +33,7 @@ namespace mixchive
     class ToolbarTab : public juce::Button
     {
     public:
-        enum class Icon { edit, mix, master, plugins, diagnostics, audio, themes, save, bounce, help };
+        enum class Icon { edit, mix, pianoRoll, master, plugins, diagnostics, audio, themes, save, bounce, help };
         ToolbarTab (Icon i, const juce::String& label, const juce::String& tip, bool big)
             : juce::Button (label), icon (i), large (big) { setTooltip (tip); }
         void paintButton (juce::Graphics&, bool over, bool down) override;
@@ -96,7 +96,7 @@ namespace mixchive
         // finished starting it waits, and opens instead of the start screen.
         void openDocument (const juce::File&);
 
-        enum Page { editPage, mixPage, masterPage, pluginsPage, diagnosticsPage, audioPage, themesPage };
+        enum Page { editPage, mixPage, pianoRollPage, masterPage, pluginsPage, diagnosticsPage, audioPage, themesPage };
 
     private:
         void changeListenerCallback (juce::ChangeBroadcaster*) override;
@@ -168,9 +168,10 @@ namespace mixchive
         void showMetronomeMenu();
         void renameSession();
 
-        ToolbarTab editTab   { ToolbarTab::Icon::edit,   "EDIT",   "Playlist with track inserts (Cmd+1)", true },
-                   mixTab    { ToolbarTab::Icon::mix,    "MIX",    "Mixer: every track and bus (Cmd+2, or Cmd+= to toggle)", true },
-                   masterTab { ToolbarTab::Icon::master, "MASTER", "Master chain (Cmd+3)", true },
+        ToolbarTab editTab      { ToolbarTab::Icon::edit,      "EDIT",   "Playlist with track inserts (Cmd+1)", true },
+                   mixTab       { ToolbarTab::Icon::mix,       "MIX",    "Mixer: every track and bus (Cmd+2, or Cmd+= to toggle)", true },
+                   pianoRollTab { ToolbarTab::Icon::pianoRoll, "PIANO",  "Piano Roll MIDI editor (Cmd+3)", true },
+                   masterTab    { ToolbarTab::Icon::master,    "MASTER", "Master chain (Cmd+4)", true },
                    pluginsTab     { ToolbarTab::Icon::plugins,     "Plugins",     "Plugin browser, scanning and blacklist", false },
                    diagnosticsTab { ToolbarTab::Icon::diagnostics, "Tests",       "Plugin acceptance tests and save & recall check", false },
                    audioTab       { ToolbarTab::Icon::audio,       "Audio",       "Audio Preferences: devices, buffer, CPU and crackle fixes (Cmd+,)", false },
@@ -294,6 +295,7 @@ namespace mixchive
         static constexpr int toolbarHeight = 70;
         juce::Array<int> dividers;
         int currentPage = editPage;
+        te::EditItemID activeMidiClipId;
         std::unique_ptr<juce::Component> page;
         std::unique_ptr<ThemeView> themeView;
         std::unique_ptr<juce::FileChooser> chooser;

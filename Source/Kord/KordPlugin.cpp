@@ -35,6 +35,9 @@ namespace kord
     bool KordProcessor::isBusesLayoutSupported (const BusesLayout& l) const
     {
         auto in = l.getMainInputChannelSet(), out = l.getMainOutputChannelSet();
+        if (options.isInstrument)
+            return (out == AudioChannelSet::stereo() || out == AudioChannelSet::mono())
+                && (in.isDisabled() || in == out || in == AudioChannelSet::stereo());
         return in == out && (out == AudioChannelSet::mono() || out == AudioChannelSet::stereo());
     }
 
@@ -70,11 +73,10 @@ namespace kord
         }
         sidechainL = sidechainR = nullptr;
         sidechainHasSignal = false;
-        juce::ignoreUnused (midi);
-        processMain (buffer);
+        processMain (buffer, options.isInstrument ? &midi : nullptr);
     }
 
-    void KordProcessor::processMain (AudioBuffer<float>& buffer)
+    void KordProcessor::processMain (AudioBuffer<float>& buffer, MidiBuffer* midi)
     {
         ScopedNoDenormals noDenormals;
         auto n = buffer.getNumSamples();
@@ -93,8 +95,54 @@ namespace kord
                 auto len = jmin (maxBlock, n - start);
                 AudioBuffer<float> part (buffer.getArrayOfWritePointers(), ch, start, len);
                 if (scL != nullptr) { sidechainL = scL + start; sidechainR = scR + start; }
-                processMain (part);
+                if (midi != nullptr)
+                {
+                    MidiBuffer slice;
+                    for (const auto meta : *midi)
+                    {
+                        const int pos = meta.samplePosition;
+                        if (pos >= start && pos < start + len)
+                            slice.addEvent (meta.getMessage(), pos - start);
+                    }
+                    processMain (part, &slice);
+                }
+                else
+                {
+                    processMain (part, nullptr);
+                }
             }
+            return;
+        }
+
+        if (options.isInstrument)
+        {
+            buffer.clear();
+            MidiBuffer emptyMidi;
+            processInstrument (buffer, midi != nullptr ? *midi : emptyMidi);
+
+            bool bad = false;
+            for (int c = 0; c < ch && ! bad; ++c)
+            {
+                auto* d = buffer.getReadPointer (c);
+                for (int i = 0; i < n; ++i)
+                    if (! std::isfinite (d[i])) { bad = true; break; }
+            }
+            if (bad)
+            {
+                buffer.clear();
+                prepare (sr, maxBlock, ch);
+            }
+
+            if (options.outputTrim)
+            {
+                outGain.setTargetValue (Decibels::decibelsToGain (value ("out")));
+                outGain.applyGain (buffer, n);
+            }
+
+            outLevel.set (buffer, n);
+            postTap.push (buffer.getReadPointer (0), ch > 1 ? buffer.getReadPointer (1) : nullptr, n);
+            postTapL.push (buffer.getReadPointer (0), nullptr, n);
+            postTapR.push (buffer.getReadPointer (ch > 1 ? 1 : 0), nullptr, n);
             return;
         }
 
@@ -241,8 +289,9 @@ namespace kord
         d.version = "1.0";
         d.fileOrIdentifier = "KORD:" + p.id;
         d.uniqueId = d.deprecatedUid = (int) (DefaultHashFunctions::generateHash (d.fileOrIdentifier, 0x7fffffff) | 0x1000000);
-        d.isInstrument = false;
-        d.numInputChannels = d.numOutputChannels = 2;
+        d.isInstrument = p.isInstrument;
+        d.numInputChannels = p.isInstrument ? 0 : 2;
+        d.numOutputChannels = 2;
         d.hasSharedContainer = false;
         d.hasARAExtension = false;
         return d;

@@ -56,6 +56,7 @@ namespace mixchive
         void setStockPlugins (juce::Array<juce::PluginDescription> s)   { stock = std::move (s); }
         // One description per plugin: VST3 over AU, newest Waves shell over older ones.
         juce::Array<juce::PluginDescription> getPreferredPlugins (bool effectsOnly) const;
+        juce::Array<juce::PluginDescription> getInstruments() const;
         std::optional<juce::PluginDescription> findByUid (const juce::String& uid) const;
         std::optional<juce::PluginDescription> findPreferred (const juce::String& vendorContains,
                                                               const juce::String& nameContains) const;

@@ -14,6 +14,7 @@
 #include "GainStage.h"
 #include "MasterGuard.h"
 #include "VocalSense.h"
+#include "PianoSynth.h"
 #include "FakeAudioDevice.h"
 #include "AudioPrefs.h"
 #include "HangWatch.h"
@@ -421,6 +422,7 @@ public:
         engine->getPluginManager().createBuiltInType<mixchive::GainStagePlugin>();
         engine->getPluginManager().createBuiltInType<mixchive::MasterGuardPlugin>();
         engine->getPluginManager().createBuiltInType<mixchive::VocalSensePlugin>();
+        engine->getPluginManager().createBuiltInType<mixchive::PianoSynthPlugin>();
 
         // KORD's own stock plugins, served by an in-app plugin format.
         auto& formats = engine->getPluginManager().pluginFormatManager;

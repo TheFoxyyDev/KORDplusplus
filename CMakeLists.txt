@@ -82,6 +82,8 @@ target_sources(Mixchive PRIVATE
     Source/App/MasterGuard.cpp
     Source/App/PitchEngine.cpp
     Source/App/PitchEditor.cpp
+    Source/App/PianoSynth.cpp
+    Source/App/PianoRollView.cpp
     Source/App/MainComponent.cpp
     Source/App/EditView.cpp
     Source/App/LyricsPanel.cpp
@@ -129,6 +131,7 @@ target_sources(Mixchive PRIVATE
     Source/Kord/Space.cpp
     Source/Kord/Analysis.cpp
     Source/Kord/Voice.cpp
+    Source/Kord/Synth.cpp
     Source/Kord/AnalogPack.cpp
     Source/Tests/MixchiveTests.cpp)
 

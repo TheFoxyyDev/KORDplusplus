@@ -86,6 +86,7 @@ namespace kord
             bool inputTrim = true, outputTrim = true, mix = false;
             float mixDefault = 100.0f;   // reverbs and delays start lower
             bool sidechain = false;      // a second (sidechain) stereo input, for compressors
+            bool isInstrument = false;   // MIDI-driven virtual instrument (synth, sampler, etc.)
         };
 
         using Layout = juce::AudioProcessorValueTreeState::ParameterLayout;
@@ -124,8 +125,14 @@ namespace kord
         void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
         bool isBusesLayoutSupported (const BusesLayout&) const override;
         double getTailLengthSeconds() const override        { return tailSeconds(); }
-        bool acceptsMidi() const override                   { return false; }
+        bool acceptsMidi() const override                   { return options.isInstrument; }
         bool producesMidi() const override                  { return false; }
+        bool isInstrumentPlugin() const noexcept            { return options.isInstrument; }
+
+        // Lock-free live audition hooks for KORD instruments (safe to call from UI / Piano Roll).
+        virtual void auditionNoteOn (int /*midiNote*/, float /*velocity*/ = 0.8f) noexcept {}
+        virtual void auditionNoteOff (int /*midiNote*/) noexcept {}
+        virtual void auditionAllOff() noexcept {}
         int getNumPrograms() override                       { return 1; }
         int getCurrentProgram() override                    { return 0; }
         void setCurrentProgram (int) override               {}
@@ -147,6 +154,7 @@ namespace kord
         bool sidechainHasSignal = false;
         virtual void prepare (double sampleRate, int maxBlock, int channels) = 0;
         virtual void process (juce::AudioBuffer<float>&, int numSamples) = 0;   // in place, after the input trim
+        virtual void processInstrument (juce::AudioBuffer<float>&, juce::MidiBuffer&) {}
         virtual double tailSeconds() const                  { return 0.0; }
 
         double sr = 48000.0;
@@ -156,7 +164,7 @@ namespace kord
         juce::String name;
         Options options;
         std::unique_ptr<juce::AudioProcessorValueTreeState> apvts;
-        void processMain (juce::AudioBuffer<float>&);
+        void processMain (juce::AudioBuffer<float>&, juce::MidiBuffer* midi = nullptr);
         juce::AudioBuffer<float> dry;
         juce::AudioBuffer<float> dryLine;   // the dry signal, delayed by the plugin's latency for Mix
         int dryWrite = 0;
@@ -171,6 +179,7 @@ namespace kord
         juce::String name;        // "KRD - Ekualizer"
         juce::String category;    // "EQ", "Dynamics", ...
         std::function<std::unique_ptr<KordProcessor>()> create;
+        bool isInstrument = false;
     };
 
     const std::vector<PluginInfo>& allPlugins();

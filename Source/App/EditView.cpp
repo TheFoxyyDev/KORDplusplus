@@ -2221,6 +2221,34 @@ namespace mixchive
                     thumb->drawChannels (g, gm.content.reduced (0.0f, 3.0f).toNearestInt(), offset, offset + pos.getLength().inSeconds(), zoom);
                 }
             }
+            else if (auto* midi = dynamic_cast<te::MidiClip*> (&clip))
+            {
+                auto& seq = midi->getSequence();
+                auto& notes = seq.getNotes();
+                if (! notes.isEmpty() && gm.content.getWidth() > 4.0f && gm.content.getHeight() > 4.0f)
+                {
+                    auto range = seq.getNoteNumberRange();
+                    int lo = range.getStart(), hi = range.getEnd();
+                    if (hi - lo < 12) { int mid = (lo + hi) / 2; lo = mid - 6; hi = mid + 6; }
+                    auto& ts = ctx.session.getEdit().tempoSequence;
+                    auto pos = clip.getPosition();
+                    auto startBeat = ts.toBeats (pos.getStart()).inBeats();
+                    auto area = gm.content.reduced (1.0f, 3.0f);
+                    const float noteH = jlimit (2.0f, 6.0f, area.getHeight() / (float) (hi - lo + 1));
+
+                    g.setColour (colour.interpolatedWith (Colours::white, 0.72f).withAlpha (0.95f));
+                    for (auto* n : notes)
+                    {
+                        auto t1 = ts.toTime (te::BeatPosition::fromBeats (startBeat + n->getStartBeat().inBeats())).inSeconds();
+                        auto t2 = ts.toTime (te::BeatPosition::fromBeats (startBeat + n->getEndBeat().inBeats())).inSeconds();
+                        auto nx1 = jmax (gm.x1, toX (t1)), nx2 = jmin (gm.x2, toX (t2));
+                        if (nx2 <= nx1) continue;
+                        auto frac = (float) (hi - n->getNoteNumber()) / (float) jmax (1, hi - lo);
+                        auto ny = area.getY() + frac * jmax (0.0f, area.getHeight() - noteH);
+                        g.fillRoundedRectangle (Rectangle<float> (nx1, ny, jmax (2.5f, nx2 - nx1 - 0.5f), noteH), 1.0f);
+                    }
+                }
+            }
 
             // Fades: the real curve (linear, fast, slow or S), with the area above it shaded
             if (auto* audio = dynamic_cast<te::AudioClipBase*> (&clip))
@@ -2844,6 +2872,31 @@ namespace mixchive
                 dragZone = Zone::none;
                 bandStart = e.getPosition();
                 bandBaseSelection = selection;
+
+                if (e.mods.isPopupMenu() && row != nullptr && row->kind == Timeline::Row::kTrack)
+                {
+                    if (auto* at = row->audio(); at != nullptr && ! ctx.session.isRecTrack (*at) && ! ctx.session.isReturn (*at))
+                    {
+                        auto atTime = jmax (0.0, tl.snapped (toTime (e.x), e.mods.isAltDown()));
+                        PopupMenu m;
+                        m.addSectionHeader (at->getName());
+                        m.addItem (1, "New MIDI clip (4 bars)");
+                        m.addItem (2, "New MIDI clip && open Piano Roll");
+                        te::AudioTrack::Ptr trackPtr (at);
+                        m.showMenuAsync (PopupMenu::Options(), [safe = SafePointer<Rows> (this), trackPtr, atTime] (int r)
+                        {
+                            if (safe == nullptr || trackPtr == nullptr || r == 0) return;
+                            auto barSec = 4.0 * 60.0 / jmax (20.0, safe->ctx.session.getBpm());
+                            if (auto mc = safe->ctx.session.addMidiClip (*trackPtr, atTime, barSec * 4.0))
+                            {
+                                if (r == 2 && safe->ctx.openPianoRoll)
+                                    safe->ctx.openPianoRoll (mc.get());
+                                else
+                                    safe->repaint();
+                            }
+                        });
+                    }
+                }
             }
 
             if (row != nullptr)
@@ -3164,9 +3217,14 @@ namespace mixchive
                 return;
             }
 
-            // Double-click a clip: open the pitch editor (FL Newtone / Melodyne style)
+            // Double-click a clip: Piano Roll for MIDI clips, pitch editor for audio clips
             if (auto [clip, zone] = hitTestClip (e.getPosition()); clip != nullptr && zone == Zone::body && ! trackIsFrozen (*clip))
             {
+                if (auto* midi = dynamic_cast<te::MidiClip*> (clip))
+                {
+                    if (ctx.openPianoRoll) ctx.openPianoRoll (midi);
+                    return;
+                }
                 openPitchEditor (ctx, *clip);
                 return;
             }
@@ -3491,6 +3549,8 @@ namespace mixchive
 
             PopupMenu m;
             m.addSectionHeader (n > 1 ? String (n) + " clips selected" : clip.getName());
+            if (dynamic_cast<te::MidiClip*> (&clip) != nullptr)
+                m.addItem (10, "Edit in Piano Roll (double-click)");
             m.addItem (8, "Edit pitch... (double-click)", dynamic_cast<te::WaveAudioClip*> (&clip) != nullptr);
             m.addItem (9, "Psychoacoustic Zoom...  (how it's heard over time)", dynamic_cast<te::WaveAudioClip*> (&clip) != nullptr);
 
@@ -3633,6 +3693,7 @@ namespace mixchive
                 auto& s = safe->ctx.session;
                 auto each = [&] (std::function<void (te::Clip&)> fn) { for (auto& x : safe->selection) fn (*x); };
 
+                if (r == 10) { if (auto* mc = dynamic_cast<te::MidiClip*> (c.get()); mc != nullptr && safe->ctx.openPianoRoll) safe->ctx.openPianoRoll (mc); return; }
                 if (r == 8) { openPitchEditor (safe->ctx, *c); return; }
                 if (r == 9) { openPsychoacousticZoom (safe->ctx, *c); return; }
                 if (r == 1) { if (auto right = s.splitClip (*c, atSeconds)) { safe->selection = { right }; safe->selectedClip = right; } }

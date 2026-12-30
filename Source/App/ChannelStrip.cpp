@@ -16,10 +16,10 @@ namespace mixchive
         class PluginPicker : public Component, private ListBoxModel
         {
         public:
-            PluginPicker (PluginCatalog& c, std::function<void (const PluginDescription&)> chosen)
-                : catalog (c), onChosen (std::move (chosen))
+            PluginPicker (PluginCatalog& c, PluginPickerFilter f, std::function<void (const PluginDescription&)> chosen)
+                : catalog (c), pickerFilter (f), onChosen (std::move (chosen))
             {
-                search.setTextToShowWhenEmpty ("Search plugins or vendors", theme::dim);
+                search.setTextToShowWhenEmpty (f == PluginPickerFilter::instrumentsOnly ? "Search instruments or synths" : "Search plugins or vendors", theme::dim);
                 search.onTextChange = [this] { filter(); };
                 search.onReturnKey = [this] { choose (firstSelectable (list.getSelectedRow())); };
                 search.onEscapeKey = [this] { if (auto* b = findParentComponentOfClass<CallOutBox>()) b->dismiss(); };
@@ -27,7 +27,8 @@ namespace mixchive
                 list.setModel (this);
                 list.setRowHeight (24);
                 addAndMakeVisible (list);
-                all = catalog.getPreferredPlugins (true);
+                all = f == PluginPickerFilter::instrumentsOnly ? catalog.getInstruments()
+                    : catalog.getPreferredPlugins (f == PluginPickerFilter::effectsOnly);
                 filter();
                 setSize (460, 520);
             }
@@ -82,19 +83,27 @@ namespace mixchive
                     for (auto& d : items) rows.push_back ({ false, {}, d });
                 };
 
-                Array<PluginDescription> favs, recent, rest;
+                Array<PluginDescription> favs, recent, instruments, rest;
                 for (auto& uid : catalog.getFavourites())
                     for (auto& d : all) if (d.createIdentifierString() == uid && matches (d) && usable (d)) favs.add (d);
                 if (q.isEmpty())
                     for (auto& uid : catalog.getRecents())
                         for (auto& d : all) if (d.createIdentifierString() == uid && usable (d)) recent.add (d);
                 for (auto& d : all)
-                    if (matches (d) && usable (d) && (q.isNotEmpty() || ! catalog.isFavourite (d.createIdentifierString())))
+                {
+                    if (! matches (d) || ! usable (d)) continue;
+                    if (q.isEmpty() && catalog.isFavourite (d.createIdentifierString())) continue;
+                    if (pickerFilter == PluginPickerFilter::all && d.isInstrument)
+                        instruments.add (d);
+                    else
                         rest.add (d);
+                }
 
                 addSection (String (CharPointer_UTF8 ("\xe2\x98\x85  FAVOURITES")), favs);
                 addSection ("RECENT", recent);
-                addSection (q.isEmpty() ? "ALL PLUGINS" : "RESULTS", rest);
+                addSection ("INSTRUMENTS", instruments);
+                addSection (q.isNotEmpty() ? "RESULTS"
+                            : (pickerFilter == PluginPickerFilter::instrumentsOnly ? "ALL INSTRUMENTS" : "ALL PLUGINS"), rest);
 
                 list.updateContent();
                 list.selectRow (firstSelectable (0));
@@ -163,6 +172,7 @@ namespace mixchive
             void returnKeyPressed (int row) override { choose (row); }
 
             PluginCatalog& catalog;
+            PluginPickerFilter pickerFilter;
             std::function<void (const PluginDescription&)> onChosen;
             TextEditor search;
             ListBox list;
@@ -171,7 +181,8 @@ namespace mixchive
         };
     }
 
-    void showPluginPicker (AppContext& ctx, Component& anchor, std::function<void (const PluginDescription&)> chosen)
+    void showPluginPicker (AppContext& ctx, Component& anchor, std::function<void (const PluginDescription&)> chosen,
+                           PluginPickerFilter filter)
     {
         if (ctx.catalog.getAllPlugins().isEmpty())
         {
@@ -179,7 +190,7 @@ namespace mixchive
             return;
         }
 
-        CallOutBox::launchAsynchronously (std::make_unique<PluginPicker> (ctx.catalog, std::move (chosen)),
+        CallOutBox::launchAsynchronously (std::make_unique<PluginPicker> (ctx.catalog, filter, std::move (chosen)),
                                           anchor.getScreenBounds(), nullptr);
     }
 
@@ -397,6 +408,13 @@ namespace mixchive
             g.setColour (theme::warn);
             g.setFont (theme::mono (9.0f));
             g.drawText (String (smp), r.removeFromRight (26.0f).withTrimmedRight (3.0f), Justification::centredRight);
+        }
+
+        if (plugin->isSynth() && r.getWidth() > 74.0f)
+        {
+            g.setColour (theme::accent);
+            g.setFont (theme::ui (8.5f, true));
+            g.drawText ("SYNTH", r.removeFromRight (32.0f), Justification::centred);
         }
 
         if (plugin->getSidechainSourceID().isValid())
@@ -642,6 +660,13 @@ namespace mixchive
         auto t = track;
         auto replace = plugin;
 
+        const bool allowInstruments = track != nullptr
+            && dynamic_cast<te::AudioTrack*> (track.get()) != nullptr
+            && ! ctx.session.isReturn (*track);
+        const auto pickerFilter = (replace != nullptr && replace->isSynth())
+            ? PluginPickerFilter::instrumentsOnly
+            : (allowInstruments ? PluginPickerFilter::all : PluginPickerFilter::effectsOnly);
+
         showPluginPicker (ctx, *this, [&context, t, insertIndex, replace] (const PluginDescription& d)
         {
             if (replace != nullptr)
@@ -651,7 +676,7 @@ namespace mixchive
             auto p = context.session.addPluginTo (d, t.get(), insertIndex, error);
             if (error.isNotEmpty())   context.showMessage (error);
             else if (p != nullptr)    p->showWindowExplicitly();
-        });
+        }, pickerFilter);
     }
 
     void InsertSlot::showMenu()
