@@ -16,8 +16,9 @@ Features I added:
 | Feature | Description |
 | --- | --- |
 | Linux Support | you can build KORD on Linux now |
-| Piano editor | coming soon... |
+| Piano editor | available on feat/midi |
 | Instrument plugins | coming soon... |
+| Seperated Tests | Tests shouldnt be included inside of the release bin |
 
 ## Building it yourself
 
