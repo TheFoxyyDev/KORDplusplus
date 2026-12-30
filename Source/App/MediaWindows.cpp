@@ -102,7 +102,133 @@ namespace mixchive
     }
 }
 
-#if ! JUCE_WINDOWS
+#if JUCE_LINUX
+#include <cstdlib>
+
+namespace mixchive
+{
+    using namespace juce;
+
+    static File findFfmpeg()
+    {
+        for (auto* p : { "/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg" })
+            if (File (p).existsAsFile()) return File (p);
+        if (auto* env = std::getenv ("PATH"))
+            for (auto& dir : StringArray::fromTokens (String (env), ":", {}))
+                if (auto f = File (dir).getChildFile ("ffmpeg"); f.existsAsFile())
+                    return f;
+        return {};
+    }
+
+    class LinuxMediaReader final : public AudioFormatReader
+    {
+    public:
+        LinuxMediaReader (InputStream* in, const File& f) : AudioFormatReader (in, "M4A audio")
+        {
+            auto ffmpeg = findFfmpeg();
+            if (! ffmpeg.existsAsFile()) return;
+
+            tempWav = File::createTempFile (".wav");
+            ChildProcess p;
+            if (! p.start (StringArray { ffmpeg.getFullPathName(), "-y", "-v", "error",
+                                         "-i", f.getFullPathName(),
+                                         "-f", "wav", "-c:a", "pcm_f32le",
+                                         tempWav.getFullPathName() }))
+                return;
+            if (! p.waitForProcessToFinish (60000) || p.getExitCode() != 0 || ! tempWav.existsAsFile())
+                return;
+
+            WavAudioFormat wavFmt;
+            inner.reset (wavFmt.createReaderFor (new FileInputStream (tempWav), true));
+            if (inner == nullptr || inner->lengthInSamples <= 0) return;
+
+            sampleRate = inner->sampleRate;
+            numChannels = inner->numChannels;
+            bitsPerSample = inner->bitsPerSample;
+            usesFloatingPointData = inner->usesFloatingPointData;
+            lengthInSamples = inner->lengthInSamples;
+            ok = true;
+        }
+
+        ~LinuxMediaReader() override
+        {
+            inner.reset();
+            if (tempWav != File()) tempWav.deleteFile();
+        }
+
+        bool readSamples (int* const* dest, int numDest, int destOffset, int64 start, int num) override
+        {
+            if (inner == nullptr) return false;
+            return inner->readSamples (dest, numDest, destOffset, start, num);
+        }
+
+        bool ok = false;
+
+    private:
+        File tempWav;
+        std::unique_ptr<AudioFormatReader> inner;
+    };
+
+    class LinuxMediaFormat final : public AudioFormat
+    {
+    public:
+        LinuxMediaFormat() : AudioFormat ("M4A audio", ".m4a .mp4 .aac") {}
+        Array<int> getPossibleSampleRates() override   { return {}; }
+        Array<int> getPossibleBitDepths() override     { return {}; }
+        bool canDoStereo() override                    { return true; }
+        bool canDoMono() override                      { return true; }
+        bool isCompressed() override                   { return true; }
+
+        AudioFormatReader* createReaderFor (InputStream* in, bool deleteOnFailure) override
+        {
+            if (auto* f = dynamic_cast<FileInputStream*> (in))
+            {
+                if (canHandleFile (f->getFile()))
+                {
+                    auto r = std::make_unique<LinuxMediaReader> (in, f->getFile());
+                    if (r->ok) return r.release();
+                    r->input = nullptr;
+                }
+            }
+            if (deleteOnFailure) delete in;
+            return nullptr;
+        }
+
+        AudioFormatWriter* createWriterFor (OutputStream*, double, unsigned int, int, const StringPairArray&, int) override { return nullptr; }
+        using AudioFormat::createWriterFor;
+    };
+
+    AudioFormat* createMediaFormat()   { return new LinuxMediaFormat(); }
+
+    void installMediaFormats()
+    {
+        AudioFormatManager::registerExtraFormats = [] (AudioFormatManager& m) { m.registerFormat (new LinuxMediaFormat(), false); };
+    }
+
+    bool encodeM4a (const File& wav, const File& m4a, String& error)
+    {
+        auto ffmpeg = findFfmpeg();
+        if (! ffmpeg.existsAsFile()) { error = "M4A export needs ffmpeg installed"; return false; }
+        m4a.deleteFile();
+        ChildProcess p;
+        if (! p.start (StringArray { ffmpeg.getFullPathName(), "-y", "-v", "error",
+                                     "-i", wav.getFullPathName(),
+                                     "-c:a", "aac", "-b:a", "192k",
+                                     "-movflags", "+faststart",
+                                     m4a.getFullPathName() }))
+        {
+            error = "couldn't start ffmpeg";
+            return false;
+        }
+        if (! p.waitForProcessToFinish (120000) || p.getExitCode() != 0 || ! m4a.existsAsFile())
+        {
+            error = "ffmpeg couldn't encode the M4A";
+            return false;
+        }
+        return true;
+    }
+}
+#elif ! JUCE_WINDOWS
 namespace mixchive
 {
     void installMediaFormats() {}

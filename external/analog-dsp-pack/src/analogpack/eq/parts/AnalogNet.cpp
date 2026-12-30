@@ -350,7 +350,8 @@ ANALOGPACK_INLINE void multiplyWith(int n, const Matrix& a, const Matrix& b, Mat
       V first[kVectors] = {}, second[kVectors] = {};
       for (int k = 0; k < n; ++k) {
         const V f = a[i][k] - V{}, s = a[i + 1][k] - V{};
-        const V* const from = reinterpret_cast<const V*>(b[k] + j);
+        V from[kVectors];
+        std::memcpy(from, b[k] + j, sizeof(from));
         for (int v = 0; v < kVectors; ++v) {
           first[v] += f * from[v];
           second[v] += s * from[v];

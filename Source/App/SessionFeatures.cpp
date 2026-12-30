@@ -2639,6 +2639,10 @@ namespace mixchive
         auto bundled = paths::helpersDir().getChildFile ("lame");
        #endif
         if (bundled.existsAsFile()) return bundled;
+       #if JUCE_LINUX
+        for (auto* p : { "/usr/bin/lame", "/usr/local/bin/lame" })
+            if (File (p).existsAsFile()) return File (p);
+       #endif
         return {};
     }
 
@@ -3013,7 +3017,7 @@ namespace mixchive
         double chroma[12] {};
         AudioBuffer<float> buf ((int) jmin (2u, reader->numChannels), size);
         auto sr = reader->sampleRate;
-        auto frames = (int) jmin<int64> (reader->lengthInSamples / hop, 2000);   // ~6 min max
+        auto frames = (int) std::min<int64> (reader->lengthInSamples / hop, 2000);   // ~6 min max
 
         for (int f = 0; f < frames; ++f)
         {

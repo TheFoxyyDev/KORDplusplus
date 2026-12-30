@@ -112,7 +112,7 @@ namespace mixchive::beat
         std::unique_ptr<AudioFormatReader> reader (fm.createReaderFor (f));
         if (reader == nullptr || reader->sampleRate <= 0.0) return 0.0;
 
-        auto maxSamples = (int) jmin<int64> (reader->lengthInSamples, (int64) (reader->sampleRate * 3.0));
+        auto maxSamples = (int) std::min<int64> (reader->lengthInSamples, (int64) (reader->sampleRate * 3.0));
         AudioBuffer<float> buf ((int) jmin (2u, reader->numChannels), maxSamples);
         reader->read (&buf, 0, maxSamples, 0, true, buf.getNumChannels() > 1);
         const float threshold = Decibels::decibelsToGain (-50.0f);

@@ -1,4 +1,5 @@
 #pragma once
+#include <climits>
 #include <map>
 
 #include "Views.h"

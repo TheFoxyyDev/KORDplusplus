@@ -237,4 +237,242 @@ namespace mixchive
         return info;
     }
 }
+#elif JUCE_LINUX
+ #include <juce_audio_formats/juce_audio_formats.h>
+ #include <cstdlib>
+ #include <cstring>
+ #include <cerrno>
+ #include <csignal>
+ #include <fcntl.h>
+ #include <mutex>
+ #include <unistd.h>
+ #include <sys/wait.h>
+ #include <vector>
+
+namespace mixchive
+{
+    using namespace juce;
+
+    static File findVideoTool (const char* name)
+    {
+        for (auto* dir : { "/usr/bin", "/usr/local/bin" })
+            if (auto f = File (dir).getChildFile (name); f.existsAsFile())
+                return f;
+        if (auto* env = std::getenv ("PATH"))
+            for (auto& dir : StringArray::fromTokens (String (env), ":", {}))
+                if (auto f = File (dir).getChildFile (name); f.existsAsFile())
+                    return f;
+        return {};
+    }
+
+    class LinuxVideoWriter final : public VideoWriter
+    {
+    public:
+        explicit LinuxVideoWriter (const Settings& s) : settings (s) {}
+
+        ~LinuxVideoWriter() override
+        {
+            cleanupProcess (true);
+            if (tempAudio != File()) tempAudio.deleteFile();
+            if (! finished) settings.file.deleteFile();
+        }
+
+        bool open()
+        {
+            auto ffmpeg = findVideoTool ("ffmpeg");
+            if (! ffmpeg.existsAsFile())
+            {
+                error = "Making videos on Linux needs ffmpeg installed.";
+                return false;
+            }
+
+            static std::once_flag sigpipeOnce;
+            std::call_once (sigpipeOnce, [] { std::signal (SIGPIPE, SIG_IGN); });
+
+            settings.file.deleteFile();
+
+            if (settings.audio != nullptr && settings.audio->getNumSamples() > 0)
+            {
+                tempAudio = File::createTempFile (".wav");
+                WavAudioFormat wav;
+                std::unique_ptr<AudioFormatWriter> writer (wav.createWriterFor (new FileOutputStream (tempAudio),
+                                                                                 audioRate,
+                                                                                 (unsigned int) settings.audio->getNumChannels(),
+                                                                                 16, {}, 0));
+                if (writer == nullptr || ! writer->writeFromAudioSampleBuffer (*settings.audio, 0, settings.audio->getNumSamples()))
+                {
+                    error = "Couldn't prepare the video's audio.";
+                    return false;
+                }
+            }
+
+            int pipefd[2] { -1, -1 };
+            if (::pipe (pipefd) != 0)
+            {
+                error = "Couldn't open a pipe to ffmpeg.";
+                return false;
+            }
+
+            std::vector<std::string> args {
+                ffmpeg.getFullPathName().toStdString(),
+                "-y", "-v", "error",
+                "-f", "rawvideo",
+                "-pix_fmt", "bgra",
+                "-s", std::to_string (settings.width) + "x" + std::to_string (settings.height),
+                "-r", std::to_string (settings.fps),
+                "-i", "pipe:0"
+            };
+            if (tempAudio.existsAsFile())
+            {
+                args.push_back ("-i");
+                args.push_back (tempAudio.getFullPathName().toStdString());
+            }
+            args.insert (args.end(), {
+                "-c:v", "libx264",
+                "-preset", "veryfast",
+                "-pix_fmt", "yuv420p",
+                "-b:v", std::to_string (settings.bitrate)
+            });
+            if (tempAudio.existsAsFile())
+                args.insert (args.end(), { "-c:a", "aac", "-b:a", "192k" });
+            args.insert (args.end(), {
+                "-movflags", "+faststart",
+                settings.file.getFullPathName().toStdString()
+            });
+
+            std::vector<char*> argv;
+            argv.reserve (args.size() + 1);
+            for (auto& a : args) argv.push_back (a.data());
+            argv.push_back (nullptr);
+
+            pid = ::fork();
+            if (pid < 0)
+            {
+                ::close (pipefd[0]);
+                ::close (pipefd[1]);
+                error = "Couldn't start ffmpeg.";
+                return false;
+            }
+            if (pid == 0)
+            {
+                ::dup2 (pipefd[0], STDIN_FILENO);
+                ::close (pipefd[0]);
+                ::close (pipefd[1]);
+                if (int devnull = ::open ("/dev/null", O_WRONLY); devnull >= 0)
+                {
+                    ::dup2 (devnull, STDOUT_FILENO);
+                    ::dup2 (devnull, STDERR_FILENO);
+                    ::close (devnull);
+                }
+                ::execvp (argv[0], argv.data());
+                ::_exit (127);
+            }
+
+            ::close (pipefd[0]);
+            writeFd = pipefd[1];
+            return true;
+        }
+
+        bool addFrame (const Image& img) override
+        {
+            if (writeFd < 0) return false;
+            const Image::BitmapData bits (img, Image::BitmapData::readOnly);
+            const size_t rowBytes = (size_t) settings.width * 4;
+            for (int y = 0; y < settings.height; ++y)
+            {
+                const auto* ptr = bits.getLinePointer (y);
+                size_t left = rowBytes;
+                while (left > 0)
+                {
+                    auto wrote = ::write (writeFd, ptr, left);
+                    if (wrote < 0)
+                    {
+                        if (errno == EINTR) continue;
+                        error = "ffmpeg stopped while writing frames.";
+                        return false;
+                    }
+                    ptr += wrote;
+                    left -= (size_t) wrote;
+                }
+            }
+            return true;
+        }
+
+        bool finish() override
+        {
+            auto rc = cleanupProcess (false);
+            if (tempAudio != File()) { tempAudio.deleteFile(); tempAudio = File(); }
+            finished = (rc == 0) && settings.file.existsAsFile();
+            if (! finished && error.isEmpty()) error = "ffmpeg couldn't finish the video.";
+            return finished;
+        }
+
+    private:
+        int cleanupProcess (bool aborting)
+        {
+            if (writeFd >= 0) { ::close (writeFd); writeFd = -1; }
+            if (pid <= 0) return -1;
+            if (aborting) ::kill (pid, SIGTERM);
+            int status = 0;
+            while (::waitpid (pid, &status, 0) < 0 && errno == EINTR) {}
+            pid = -1;
+            return WIFEXITED (status) ? WEXITSTATUS (status) : -1;
+        }
+
+        Settings settings;
+        File tempAudio;
+        pid_t pid = -1;
+        int writeFd = -1;
+        bool finished = false;
+    };
+
+    std::unique_ptr<VideoWriter> VideoWriter::create (const Settings& s, String& error)
+    {
+        auto w = std::make_unique<LinuxVideoWriter> (s);
+        if (w->open()) return w;
+        error = w->error;
+        return {};
+    }
+
+    VideoInfo readVideoInfo (const File& f, double)
+    {
+        VideoInfo info;
+        auto ffprobe = findVideoTool ("ffprobe");
+        if (! ffprobe.existsAsFile() || ! f.existsAsFile()) return info;
+
+        ChildProcess p;
+        if (! p.start (StringArray { ffprobe.getFullPathName(), "-v", "error",
+                                     "-show_entries", "stream=codec_type,width,height,r_frame_rate,duration",
+                                     "-of", "default=noprint_wrappers=1",
+                                     f.getFullPathName() }))
+            return info;
+        auto out = p.readAllProcessOutput();
+        if (! p.waitForProcessToFinish (15000) || p.getExitCode() != 0) return info;
+
+        String kind;
+        for (auto& line : StringArray::fromLines (out))
+        {
+            auto k = line.upToFirstOccurrenceOf ("=", false, false).trim();
+            auto v = line.fromFirstOccurrenceOf ("=", false, false).trim();
+            if (k == "codec_type") { kind = v; continue; }
+            if (kind == "video")
+            {
+                if (k == "width") info.width = v.getIntValue();
+                else if (k == "height") info.height = v.getIntValue();
+                else if (k == "duration") info.seconds = v.getDoubleValue();
+                else if (k == "r_frame_rate")
+                {
+                    auto num = v.upToFirstOccurrenceOf ("/", false, false).getDoubleValue();
+                    auto den = v.fromFirstOccurrenceOf ("/", false, false).getDoubleValue();
+                    info.fps = den > 0.0 ? num / den : num;
+                }
+            }
+            else if (kind == "audio")
+            {
+                if (k == "duration") info.audioSeconds = v.getDoubleValue();
+            }
+        }
+        return info;
+    }
+}
 #endif

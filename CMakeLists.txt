@@ -210,12 +210,34 @@ if(WIN32 AND KORD_ASIO_SDK)
     target_include_directories(Mixchive PRIVATE "${KORD_ASIO_SDK}/common")
 endif()
 
+# Linux: enable JACK (including PipeWire's JACK layer) alongside ALSA when libjack dev headers are installed.
+if(UNIX AND NOT APPLE)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(KORD_JACK QUIET jack)
+        if(KORD_JACK_FOUND)
+            target_compile_definitions(Mixchive PRIVATE JUCE_JACK=1)
+        endif()
+    endif()
+endif()
+
 add_dependencies(Mixchive MixchiveScanner)
 
 if(WIN32)
     # Windows: everything sits next to KORD.exe (the scanner, and the rhyme dictionary in Resources\).
     add_custom_command(TARGET Mixchive POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:MixchiveScanner>" "$<TARGET_FILE_DIR:Mixchive>/MixchiveScanner.exe"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Mixchive>/Resources"
+        COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/external/cmudict/cmudict.dict" "$<TARGET_FILE_DIR:Mixchive>/Resources/cmudict.dict"
+        COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/external/cmudict/common-words.txt" "$<TARGET_FILE_DIR:Mixchive>/Resources/common-words.txt"
+        COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/external/cmudict/LICENSE" "$<TARGET_FILE_DIR:Mixchive>/Resources/cmudict-LICENSE.txt"
+        VERBATIM)
+endif()
+
+if(UNIX AND NOT APPLE)
+    # Linux: sit the scanner and rhyme dictionary next to the KORD executable.
+    add_custom_command(TARGET Mixchive POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:MixchiveScanner>" "$<TARGET_FILE_DIR:Mixchive>/MixchiveScanner"
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Mixchive>/Resources"
         COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/external/cmudict/cmudict.dict" "$<TARGET_FILE_DIR:Mixchive>/Resources/cmudict.dict"
         COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/external/cmudict/common-words.txt" "$<TARGET_FILE_DIR:Mixchive>/Resources/common-words.txt"

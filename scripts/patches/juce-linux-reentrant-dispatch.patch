@@ -1,0 +1,23 @@
+diff --git a/modules/juce/modules/juce_events/native/juce_Messaging_linux.cpp b/modules/juce/modules/juce_events/native/juce_Messaging_linux.cpp
+index 8d49430..06d42ac 100644
+--- a/modules/juce/modules/juce_events/native/juce_Messaging_linux.cpp
++++ b/modules/juce/modules/juce_events/native/juce_Messaging_linux.cpp
+@@ -182,14 +182,14 @@ public:
+ 
+     bool dispatchPendingEvents()
+     {
+-        callbackStorage.clear();
+-        getFunctionsToCallThisTime (callbackStorage);
++        std::vector<SharedCallback> callbacksToCall;
++        getFunctionsToCallThisTime (callbacksToCall);
+ 
+         // CriticalSection should be available during the callback
+-        for (auto& fn : callbackStorage)
++        for (auto& fn : callbacksToCall)
+             (*fn)();
+ 
+-        return ! callbackStorage.empty();
++        return ! callbacksToCall.empty();
+     }
+ 
+     void dispatchEvent (int fd) const

@@ -82,10 +82,10 @@ namespace mixchive
         void clearTestResults();
 
         // Every VST3 in a folder and the folders inside it. singleFilesToo: also the ones that are one file (Windows).
-       #if JUCE_MAC
-        static constexpr bool vst3CanBeOneFile = false;
-       #else
+       #if JUCE_WINDOWS
         static constexpr bool vst3CanBeOneFile = true;
+       #else
+        static constexpr bool vst3CanBeOneFile = false;
        #endif
         static juce::Array<juce::File> findVst3Files (const juce::File& folder, bool singleFilesToo = vst3CanBeOneFile);
 

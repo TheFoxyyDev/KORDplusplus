@@ -340,7 +340,7 @@ namespace mixchive::loudness
             return r;
         }
 
-        auto length = (int) jmin<int64> (reader->lengthInSamples, (int64) (reader->sampleRate * 60.0 * 20.0));
+        auto length = (int) std::min<int64> (reader->lengthInSamples, (int64) (reader->sampleRate * 60.0 * 20.0));
         AudioBuffer<float> buffer ((int) jlimit (1u, 2u, reader->numChannels), length);
         reader->read (&buffer, 0, length, 0, true, buffer.getNumChannels() > 1);
         return analyseBuffer (buffer, reader->sampleRate);

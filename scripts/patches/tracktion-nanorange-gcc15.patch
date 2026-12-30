@@ -1,0 +1,13 @@
+diff --git a/modules/3rd_party/nanorange/nanorange.hpp b/modules/3rd_party/nanorange/nanorange.hpp
+index 39f8d61..395bac9 100644
+--- a/modules/3rd_party/nanorange/nanorange.hpp
++++ b/modules/3rd_party/nanorange/nanorange.hpp
+@@ -17105,7 +17105,7 @@ private:
+                 if constexpr (signed_integral<D>) {
+                     return D(D(x.value_) - D(y.value_));
+                 } else {
+-                    return (y.value_ > x.value)
++                    return (y.value_ > x.value_)
+                         ? D(-D(y.value_ - x.value_))
+                         : D(x.value_ - y.value_);
+                 }

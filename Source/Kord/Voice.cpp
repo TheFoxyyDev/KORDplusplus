@@ -838,7 +838,7 @@ namespace kord
                 fm.registerBasicFormats();
                 if (std::unique_ptr<AudioFormatReader> rd { f.existsAsFile() ? fm.createReaderFor (f) : nullptr })
                 {
-                    auto len = (int) jmin<int64> (rd->lengthInSamples, (int64) (rd->sampleRate * 10.0));
+                    auto len = (int) std::min<int64> (rd->lengthInSamples, (int64) (rd->sampleRate * 10.0));
                     ir.setSize ((int) jlimit (1u, 2u, rd->numChannels), len);
                     rd->read (&ir, 0, len, 0, true, true);
                     // Length: shorten by fading out early (longer than the file isn't possible).

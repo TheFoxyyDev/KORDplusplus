@@ -63,8 +63,10 @@ namespace mixchive::paths
        #if JUCE_MAC
         // Inside the app bundle: KORD.app/Contents/Helpers/MixchiveScanner.app
         return helpersDir().getChildFile ("MixchiveScanner.app/Contents/MacOS/MixchiveScanner");
-       #else
+       #elif JUCE_WINDOWS
         return helpersDir().getChildFile ("MixchiveScanner.exe");
+       #else
+        return helpersDir().getChildFile ("MixchiveScanner");
        #endif
     }
 
@@ -73,12 +75,16 @@ namespace mixchive::paths
        #if JUCE_MAC
         return { "/Library/Audio/Plug-Ins/VST3",
                  juce::File ("~/Library/Audio/Plug-Ins/VST3").getFullPathName() };
-       #else
+       #elif JUCE_WINDOWS
         // Windows: the standard VST3 folder (Program Files\Common Files\VST3), plus the per-user one.
         auto common = juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory).getChildFile ("Common Files/VST3");
         auto user = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getParentDirectory()
                         .getChildFile ("Local/Programs/Common/VST3");
         return { common.getFullPathName(), user.getFullPathName() };
+       #else
+        return { juce::File ("~/.vst3").getFullPathName(),
+                 "/usr/local/lib/vst3",
+                 "/usr/lib/vst3" };
        #endif
     }
 }
