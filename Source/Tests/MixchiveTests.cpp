@@ -7,7 +7,7 @@
 #include "../App/PitchEngine.h"
 #include <set>
 #include <optional>
-// Headless tests: run with  Mixchive.app/Contents/MacOS/Mixchive --run-tests  (or ctest).
+// Headless tests: run with  ctest --output-on-failure  (or MixchiveTests directly).
 // They never touch your real plugin catalog or sessions: everything goes to a temp folder.
 
 #include "App/MediaWindows.h"
@@ -5927,14 +5927,16 @@ namespace mixchive
         te::Engine& engine;
     };
 
-    int runMixchiveTests (te::Engine& engine)
+    struct TestRunOptions
     {
-        testDir().deleteRecursively();
-        // Templates, favourites, the default template and chains: a folder of the tests' own, never the user's.
-        paths::setLibraryDir (testDir().getSiblingFile (testDir().getFileName() + "Library"));
-        paths::libraryDir().deleteRecursively();
-        testDir().createDirectory();
+        bool includeRealPlugins = false;
+        bool listOnly = false;
+        juce::String onlyFilter;
+        juce::String skipFilter;
+    };
 
+    int runMixchiveTests (te::Engine& engine, const TestRunOptions& options)
+    {
         NamingTests naming;
         CatalogTests catalog;
         SessionRoundTripTests roundTrip (engine);
@@ -5945,10 +5947,9 @@ namespace mixchive
         PitchEngineTests pitchTests;
         StockPluginTests stockPlugins (engine);
         SongStructureTests structure (engine);
-        auto real = JUCEApplicationBase::getCommandLineParameters().contains ("--real-plugins");
-        FLImportTests flImport (engine, real);
+        FLImportTests flImport (engine, options.includeRealPlugins);
         Array<UnitTest*> tests { &naming, &catalog, &roundTrip, &features, &structure, &pitchTests, &flImport, &stockPlugins };
-        if (real)
+        if (options.includeRealPlugins)
             tests.add (&realPlugins);
         ReelTests reelTests (engine);
         M4aTests m4aTests (engine);
@@ -5962,13 +5963,38 @@ namespace mixchive
         MixerAndBounceTests mixerAndBounce (engine);
         tests.insert (0, &mixerAndBounce);
 
-        // MIXCHIVE_TEST_SKIP=<part of a name>: everything but that group.
-        if (auto skip = SystemStats::getEnvironmentVariable ("MIXCHIVE_TEST_SKIP", {}); skip.isNotEmpty())
+        if (options.listOnly)
+        {
+            for (auto* t : tests)
+                std::cout << t->getName() << std::endl;
+            return 0;
+        }
+
+        // --skip or MIXCHIVE_TEST_SKIP=<part of a name>: everything but that group.
+        auto skip = options.skipFilter.isNotEmpty()
+            ? options.skipFilter
+            : SystemStats::getEnvironmentVariable ("MIXCHIVE_TEST_SKIP", {});
+        if (skip.isNotEmpty())
             tests.removeIf ([&] (UnitTest* t) { return t->getName().containsIgnoreCase (skip); });
 
-        // MIXCHIVE_TEST_ONLY=<part of a test group's name> runs just that group (for debugging).
-        if (auto only = SystemStats::getEnvironmentVariable ("MIXCHIVE_TEST_ONLY", {}); only.isNotEmpty())
+        // --only or MIXCHIVE_TEST_ONLY=<part of a test group's name>: runs just that group.
+        auto only = options.onlyFilter.isNotEmpty()
+            ? options.onlyFilter
+            : SystemStats::getEnvironmentVariable ("MIXCHIVE_TEST_ONLY", {});
+        if (only.isNotEmpty())
             tests.removeIf ([&] (UnitTest* t) { return ! t->getName().containsIgnoreCase (only); });
+
+        if (tests.isEmpty())
+        {
+            Logger::writeToLog ("MIXCHIVE TESTS FAILED: no test suites matched filter");
+            return 1;
+        }
+
+        testDir().deleteRecursively();
+        // Templates, favourites, the default template and chains: a folder of the tests' own, never the user's.
+        paths::setLibraryDir (testDir().getSiblingFile (testDir().getFileName() + "Library"));
+        paths::libraryDir().deleteRecursively();
+        testDir().createDirectory();
 
         UnitTestRunner runner;
         runner.setAssertOnFailure (false);
@@ -5978,85 +6004,11 @@ namespace mixchive
         for (int i = 0; i < runner.getNumResults(); ++i)
             failures += runner.getResult (i)->failures;
 
-        std::cout << (failures == 0 ? "ALL MIXCHIVE TESTS PASSED" : "MIXCHIVE TESTS FAILED: " + std::to_string (failures))
-                  << std::endl;
         Logger::writeToLog (failures == 0 ? String ("ALL MIXCHIVE TESTS PASSED") : "MIXCHIVE TESTS FAILED: " + String (failures));
 
         paths::libraryDir().deleteRecursively();
         paths::setLibraryDir ({});
         testDir().deleteRecursively();
         return failures == 0 ? 0 : 1;
-    }
-}
-
-namespace mixchive
-{
-    // --level-check <session>: open a session (use a copy: bounces go next to it), put the first
-    // REC take at the start of REC if there is one, bounce the mix and every track's stem as
-    // 32-bit float (so overs above 0 dBFS are kept), and print each file's peak.
-    int runLevelCheck (te::Engine& engine, PluginCatalog& catalog, const File& sessionFile)
-    {
-        SessionController s (engine, catalog, sessionFile.getParentDirectory().getChildFile ("LevelCheck Untitled"));
-        String error;
-        if (! s.openSession (sessionFile, error))
-        {
-            std::cout << "Couldn't open: " << error << std::endl;
-            return 1;
-        }
-
-        auto take = sessionFile.getSiblingFile ("_REC_Take_1.wav");
-        for (auto* t : te::getAudioTracks (s.getEdit()))
-            if (t->getName() == "REC" && take.existsAsFile())
-            {
-                for (auto* c : juce::Array<te::Clip*> (t->getClips())) c->removeFromParent();
-                te::AudioFile af (engine, take);
-                t->insertWaveClip ("Take 1", take, { { te::TimePosition::fromSeconds (10.0), te::TimeDuration::fromSeconds (af.getLength()) }, {} }, false);
-                std::cout << "Put " << take.getFileName() << " (" << af.getLength() << " s) on REC at 0:10" << std::endl;
-            }
-
-        // Mix with everything, then mixes with one top-level track soloed each (master plugins included).
-        Array<File> files;
-        auto renderMix = [&] (const String& label)
-        {
-            SessionController::BounceOptions o;
-            o.format = SessionController::BounceOptions::Format::wav32;
-            auto result = s.bounce (o, {});
-            for (auto& p : result.problems) std::cout << "PROBLEM: " << p << std::endl;
-            for (auto& f : result.folder.findChildFiles (File::findFiles, true, "*.wav"))
-            {
-                auto renamed = f.getSiblingFile (label + ".wav");
-                f.moveFileTo (renamed);
-                files.add (renamed);
-            }
-        };
-        renderMix ("1 Full mix");
-        for (auto* t : s.getEdit().getTrackList().objects)
-        {
-            if (! (t->isAudioTrack() || t->isFolderTrack()) || t->getParentFolderTrack() != nullptr) continue;
-            t->setSolo (true);
-            renderMix ("2 Solo " + t->getName());
-            t->setSolo (false);
-        }
-
-        AudioFormatManager formats;
-        formats.registerBasicFormats();
-        for (auto& f : files)
-        {
-            std::unique_ptr<AudioFormatReader> r (formats.createReaderFor (f));
-            if (r == nullptr) continue;
-            AudioBuffer<float> buf ((int) r->numChannels, (int) r->lengthInSamples);
-            r->read (&buf, 0, buf.getNumSamples(), 0, true, true);
-            float peak = 0; int64 overs = 0;
-            for (int ch = 0; ch < buf.getNumChannels(); ++ch)
-                for (int i = 0; i < buf.getNumSamples(); ++i)
-                {
-                    auto v = std::abs (buf.getSample (ch, i));
-                    peak = jmax (peak, v);
-                    if (v > 1.0f) ++overs;
-                }
-            std::cout << String (Decibels::gainToDecibels (peak, -120.0f), 1) << " dBFS peak, " << overs << " samples over 0 dBFS : "
-                      << f.getFileName() << std::endl;
-        }
-        return 0;
     }
 }

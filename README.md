@@ -41,8 +41,14 @@ somewhere else. `scripts/build-universal.sh` builds for Apple Silicon and Intel 
 **Windows:** follow the steps in [.github/workflows/windows.yml](.github/workflows/windows.yml), which builds
 and tests the Windows version on GitHub.
 
-**Tests:** `KORD.app/Contents/MacOS/KORD --run-tests` (Windows: `KORD.exe --run-tests --test-log results.txt`).
-They never open your audio device and keep out of your own templates.
+**Tests:** build the separate `MixchiveTests` target and run it with CTest:
+
+```bash
+cmake --build build --target MixchiveTests --parallel
+ctest --test-dir build --output-on-failure --parallel
+```
+
+(On Mac, replace `build` with `~/Developer/Mixchive-build` or `$MIXCHIVE_BUILD_DIR`; on multi-config generators like Visual Studio, add `-C Release`.) They never open your audio device and keep out of your own templates.
 
 ## Where things are
 

@@ -22,7 +22,7 @@ for patch in "$SRC"/scripts/patches/*.patch(N); do
     fi
 done
 
-cmake -S "$SRC" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DKORD_LOCAL_TOOLS=OFF
+cmake -S "$SRC" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DKORD_LOCAL_TOOLS=OFF -DBUILD_TESTING=OFF
 cmake --build "$BUILD" --target Mixchive
 
 APP="$BUILD/Mixchive_artefacts/Release/KORD.app"

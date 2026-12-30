@@ -10,27 +10,91 @@
 #include "../Kord/KordPlugin.h"
 #include "../Kord/KordRegistry.h"
 #include <iostream>
+#include "EngineSetup.h"
 #include "PluginWindow.h"
-#include "GainStage.h"
-#include "MasterGuard.h"
-#include "VocalSense.h"
-#include "FakeAudioDevice.h"
-#include "AudioPrefs.h"
 #include "HangWatch.h"
-#include "MediaWindows.h"
 
-namespace mixchive { int runMixchiveTests (te::Engine&); int runLevelCheck (te::Engine&, PluginCatalog&, const juce::File&); }
+namespace mixchive
+{
+    // --level-check <session>: open a session (use a copy: bounces go next to it), put the first
+    // REC take at the start of REC if there is one, bounce the mix and every track's stem as
+    // 32-bit float (so overs above 0 dBFS are kept), and print each file's peak.
+    static int runLevelCheck (te::Engine& engine, PluginCatalog& catalog, const juce::File& sessionFile)
+    {
+        using namespace juce;
+        SessionController s (engine, catalog, sessionFile.getParentDirectory().getChildFile ("LevelCheck Untitled"));
+        String error;
+        if (! s.openSession (sessionFile, error))
+        {
+            std::cout << "Couldn't open: " << error << std::endl;
+            return 1;
+        }
+
+        auto take = sessionFile.getSiblingFile ("_REC_Take_1.wav");
+        for (auto* t : te::getAudioTracks (s.getEdit()))
+            if (t->getName() == "REC" && take.existsAsFile())
+            {
+                for (auto* c : juce::Array<te::Clip*> (t->getClips())) c->removeFromParent();
+                te::AudioFile af (engine, take);
+                t->insertWaveClip ("Take 1", take, { { te::TimePosition::fromSeconds (10.0), te::TimeDuration::fromSeconds (af.getLength()) }, {} }, false);
+                std::cout << "Put " << take.getFileName() << " (" << af.getLength() << " s) on REC at 0:10" << std::endl;
+            }
+
+        // Mix with everything, then mixes with one top-level track soloed each (master plugins included).
+        Array<File> files;
+        auto renderMix = [&] (const String& label)
+        {
+            SessionController::BounceOptions o;
+            o.format = SessionController::BounceOptions::Format::wav32;
+            auto result = s.bounce (o, {});
+            for (auto& p : result.problems) std::cout << "PROBLEM: " << p << std::endl;
+            for (auto& f : result.folder.findChildFiles (File::findFiles, true, "*.wav"))
+            {
+                auto renamed = f.getSiblingFile (label + ".wav");
+                f.moveFileTo (renamed);
+                files.add (renamed);
+            }
+        };
+        renderMix ("1 Full mix");
+        for (auto* t : s.getEdit().getTrackList().objects)
+        {
+            if (! (t->isAudioTrack() || t->isFolderTrack()) || t->getParentFolderTrack() != nullptr) continue;
+            t->setSolo (true);
+            renderMix ("2 Solo " + t->getName());
+            t->setSolo (false);
+        }
+
+        AudioFormatManager formats;
+        formats.registerBasicFormats();
+        for (auto& f : files)
+        {
+            std::unique_ptr<AudioFormatReader> r (formats.createReaderFor (f));
+            if (r == nullptr) continue;
+            AudioBuffer<float> buf ((int) r->numChannels, (int) r->lengthInSamples);
+            r->read (&buf, 0, buf.getNumSamples(), 0, true, true);
+            float peak = 0; int64 overs = 0;
+            for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+                for (int i = 0; i < buf.getNumSamples(); ++i)
+                {
+                    auto v = std::abs (buf.getSample (ch, i));
+                    peak = jmax (peak, v);
+                    if (v > 1.0f) ++overs;
+                }
+            std::cout << String (Decibels::gainToDecibels (peak, -120.0f), 1) << " dBFS peak, " << overs << " samples over 0 dBFS : "
+                      << f.getFileName() << std::endl;
+        }
+        return 0;
+    }
+}
 
 using namespace juce;
-
-static File& testLogFile() { static File f; return f; }
 
 class MixchiveApplication final : public JUCEApplication
 {
 public:
     const String getApplicationName() override       { return "KORD"; }
     const String getApplicationVersion() override    { return KORD_VERSION; }
-    bool moreThanOneInstanceAllowed() override       { auto c = getCommandLineParameters(); return c.contains ("--run-tests") || c.contains ("--level-check") || c.contains ("--import-preview") || c.contains ("--lyrics-preview") || c.contains ("--window-preview") || c.contains ("--qr-preview") || c.contains ("--splash-preview") || c.contains ("--plugin-preview") || c.contains ("--autotune-file") || c.contains ("--style-preview") || c.contains ("--remove-template-return"); }
+    bool moreThanOneInstanceAllowed() override       { auto c = getCommandLineParameters(); return c.contains ("--level-check") || c.contains ("--import-preview") || c.contains ("--lyrics-preview") || c.contains ("--window-preview") || c.contains ("--qr-preview") || c.contains ("--splash-preview") || c.contains ("--plugin-preview") || c.contains ("--autotune-file") || c.contains ("--style-preview") || c.contains ("--remove-template-return"); }
 
     void initialise (const String& commandLine) override
     {
@@ -39,7 +103,7 @@ public:
         // --fake-device: a silent stand-in interface shaped like AirPods in headset mode (1 in,
         // 1 out, 16 kHz), with its own settings file, so diagnostics never reach real hardware.
         fakeDevice = commandLine.contains ("--fake-device");
-        commandLineRun = commandLine.contains ("--run-tests") || commandLine.contains ("--level-check") || commandLine.contains ("--import-preview") || commandLine.contains ("--lyrics-preview") || commandLine.contains ("--window-preview") || commandLine.contains ("--qr-preview") || commandLine.contains ("--splash-preview") || commandLine.contains ("--plugin-preview") || commandLine.contains ("--autotune-file") || commandLine.contains ("--style-preview") || commandLine.contains ("--remove-template-return");
+        commandLineRun = commandLine.contains ("--level-check") || commandLine.contains ("--import-preview") || commandLine.contains ("--lyrics-preview") || commandLine.contains ("--window-preview") || commandLine.contains ("--qr-preview") || commandLine.contains ("--splash-preview") || commandLine.contains ("--plugin-preview") || commandLine.contains ("--autotune-file") || commandLine.contains ("--style-preview") || commandLine.contains ("--remove-template-return");
 
         // A normal launch: the boot screen first, then everything loads behind it in steps.
         if (! commandLineRun && ! fakeDevice)
@@ -52,32 +116,6 @@ public:
         loadSettingsAndCatalog();
         createEngine();
         registerBuiltIns();
-
-        if (commandLine.contains ("--run-tests"))
-        {
-            // --test-log <file>: also write the results to a file (on Windows, a windowed app has no console).
-            auto logPath = commandLine.contains ("--test-log") ? commandLine.fromFirstOccurrenceOf ("--test-log", false, false).trim().unquoted() : String();
-            MessageManager::callAsync ([this, logPath]
-            {
-                std::unique_ptr<FileLogger> fileLog;
-                if (logPath.isNotEmpty())
-                {
-                    File (logPath).deleteFile();
-                    fileLog = std::make_unique<FileLogger> (File (logPath), "KORD tests", 0);
-                    Logger::setCurrentLogger (fileLog.get());
-                    testLogFile() = File (logPath);
-                    // If a test crashes, write where (the stack) into the log before the process dies.
-                    SystemStats::setApplicationCrashHandler ([] (void*)
-                    {
-                        testLogFile().appendText ("\n!!! CRASH in the tests. Stack:\n" + SystemStats::getStackBacktrace() + "\n");
-                    });
-                }
-                setApplicationReturnValue (mixchive::runMixchiveTests (*engine));
-                Logger::setCurrentLogger (nullptr);
-                quit();
-            });
-            return;
-        }
 
         // Diagnostics: --level-check <session.mixchive>. Renders the session's mix and each
         // track (with plugins) next to it and prints the peak levels. Never saves the session.
@@ -392,44 +430,12 @@ public:
 
     void createEngine()
     {
-        // KORD adds the audio device types itself (never Tracktion's automatic setup): the Mac's
-        // CoreAudio list goes through a filter that hides Bluetooth microphones. With AirPods connected,
-        // macOS makes their mic the default input; opening it next to the output switched the AirPods
-        // into 16 kHz headset mode while running and crashed KORD at launch.
-        mixchive::installMediaFormats();   // Windows: .m4a
-        engine = std::make_unique<te::Engine> (fakeDevice ? "Mixchive Diagnostics" : "Mixchive",
-                                               std::make_unique<mixchive::MixchiveUIBehaviour>(),
-                                               std::make_unique<mixchive::MixchiveEngineBehaviour> (catalog, false, false));
-        if (std::unique_ptr<juce::AudioFormat> media { mixchive::createMediaFormat() })
-            engine->getAudioFileFormatManager().addFormat ([] { return mixchive::createMediaFormat(); }, false, false);
-        auto& devices = engine->getDeviceManager();
-        if (fakeDevice)
-        {
-            devices.deviceManager.addAudioDeviceType (std::make_unique<mixchive::FakeAudioDeviceType> (1, 1, 16000.0, 512));
-            devices.initialise();
-        }
-        else if (! commandLineRun)
-        {
-            for (auto& type : mixchive::audioprefs::createDeviceTypes())
-                devices.deviceManager.addAudioDeviceType (std::move (type));
-            devices.initialise();
-        }
+        engine = mixchive::createEngine (catalog, fakeDevice, ! commandLineRun);
     }
 
     void registerBuiltIns()
     {
-        engine->getPluginManager().createBuiltInType<mixchive::GainStagePlugin>();
-        engine->getPluginManager().createBuiltInType<mixchive::MasterGuardPlugin>();
-        engine->getPluginManager().createBuiltInType<mixchive::VocalSensePlugin>();
-
-        // KORD's own stock plugins, served by an in-app plugin format.
-        auto& formats = engine->getPluginManager().pluginFormatManager;
-        bool hasKord = false;
-        for (auto* f : formats.getFormats()) hasKord = hasKord || f->getName() == kord::KordFormat::formatName;
-        if (! hasKord) formats.addFormat (new kord::KordFormat());
-        catalog.setStockPlugins (kord::allDescriptions());
-
-        catalog.updateKnownPluginList (engine->getPluginManager().knownPluginList);
+        mixchive::registerBuiltIns (*engine, catalog);
     }
 
     static Image splashLogo()   { return mixchive::kordWordmark(); }
