@@ -1,0 +1,7 @@
+src/
+pkg/
+kord/
+tracktion_engine/
+juce/
+*.pkg.tar.*
+*.log

@@ -1,0 +1,109 @@
+# Maintainer: TheFoxyyDev
+pkgname=kord-git
+pkgver=0.2.2.r10.g88f1f53
+pkgrel=1
+pkgdesc="Open source vocal DAW for recording, comping, and mixing vocals"
+arch=('x86_64' 'aarch64')
+url="https://github.com/TheFoxyyDev/KORDplusplus"
+license=('AGPL-3.0-only' 'BSD-2-Clause')
+depends=(
+    'alsa-lib'
+    'fontconfig'
+    'freetype2'
+    'glibc'
+    'libgcc'
+    'libstdc++'
+    'libx11'
+    'libxcursor'
+    'libxext'
+    'libxinerama'
+    'libxrandr'
+    'libxrender'
+)
+makedepends=(
+    'cmake'
+    'git'
+    'jack'
+    'libxcomposite'
+    'ninja'
+    'pkgconf'
+)
+optdepends=(
+    'ffmpeg: M4A audio import/export and Reel video export'
+    'jack: JACK / PipeWire-JACK audio backend support'
+    'lame: MP3 bounce/export support'
+)
+provides=('kord')
+conflicts=('kord')
+source=(
+    "kord::git+https://github.com/TheFoxyyDev/KORDplusplus.git"
+    "tracktion_engine::git+https://github.com/Tracktion/tracktion_engine.git#tag=v3.2.0"
+    "juce::git+https://github.com/juce-framework/JUCE.git#commit=19edd538429c93d277bf95b55aaa7e3eb545f951"
+    "kord.desktop"
+    "kord.xml"
+)
+sha256sums=(
+    'SKIP'
+    'SKIP'
+    'SKIP'
+    '6dbff0741d1ed59a6e3f422cf91e9f335ff9d520d3e8ceff546ea1dddbaa26d7'
+    'bac883f2c36bd7af3d805ea14caa1e1d4f4046f8a7850e9f44ece3709fd0b339'
+)
+
+pkgver() {
+    cd "$srcdir/kord"
+    local desc
+    if desc=$(git describe --long --tags --abbrev=7 --match 'v[0-9]*' --exclude '*-source' 2>/dev/null); then
+        printf '%s\n' "$desc" | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+    else
+        local ver
+        ver=$(sed -n 's/^project(Mixchive VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+        printf '%s.r%s.g%s\n' "${ver:-0}" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+    fi
+}
+
+prepare() {
+    cd "$srcdir/tracktion_engine"
+    if [[ ! -d modules/juce/modules ]]; then
+        git submodule init modules/juce
+        git config submodule.modules/juce.url "$srcdir/juce"
+        git -c protocol.file.allow=always submodule update modules/juce
+    fi
+
+    local patch
+    for patch in "$srcdir/kord"/scripts/patches/*.patch; do
+        [[ -e "$patch" ]] || continue
+        if ! git -C "$srcdir/tracktion_engine" apply --reverse --check "$patch" 2>/dev/null; then
+            git -C "$srcdir/tracktion_engine" apply "$patch"
+        fi
+    done
+
+    ln -sfn "$srcdir/tracktion_engine" "$srcdir/kord/external/tracktion_engine"
+}
+
+build() {
+    cmake -S "$srcdir/kord" -B "$srcdir/build" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DKORD_LOCAL_TOOLS=OFF \
+        -DBUILD_TESTING=OFF
+    cmake --build "$srcdir/build" --target Mixchive
+}
+
+package() {
+    local out="$srcdir/build/Mixchive_artefacts/Release"
+
+    install -Dm755 "$out/KORD" "$pkgdir/usr/lib/kord/KORD"
+    install -Dm755 "$out/MixchiveScanner" "$pkgdir/usr/lib/kord/MixchiveScanner"
+
+    install -Dm644 "$out/Resources/cmudict.dict" "$pkgdir/usr/lib/kord/Resources/cmudict.dict"
+    install -Dm644 "$out/Resources/common-words.txt" "$pkgdir/usr/lib/kord/Resources/common-words.txt"
+    install -Dm644 "$out/Resources/cmudict-LICENSE.txt" "$pkgdir/usr/lib/kord/Resources/cmudict-LICENSE.txt"
+
+    install -dm755 "$pkgdir/usr/bin"
+    ln -s /usr/lib/kord/KORD "$pkgdir/usr/bin/kord"
+
+    install -Dm644 "$srcdir/kord.desktop" "$pkgdir/usr/share/applications/kord.desktop"
+    install -Dm644 "$srcdir/kord.xml" "$pkgdir/usr/share/mime/packages/kord.xml"
+    install -Dm644 "$srcdir/kord/Resources/KORD-app-icon.png" "$pkgdir/usr/share/pixmaps/kord.png"
+    install -Dm644 "$srcdir/kord/external/cmudict/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/cmudict-LICENSE"
+}

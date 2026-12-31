@@ -38,6 +38,15 @@ The first run fetches the engine and applies KORD's changes to it (`scripts/patc
 somewhere else. `scripts/build-universal.sh` builds for Apple Silicon and Intel in one app.
 `scripts/build-lame.sh` is optional and adds MP3 export.
 
+**Linux:** run `./scripts/build-linux.sh`.
+
+**Arch Linux:** build and install with `pacman` using the [PKGBUILD](packaging/arch/PKGBUILD):
+
+```bash
+cd packaging/arch
+makepkg -si
+```
+
 **Windows:** follow the steps in [.github/workflows/windows.yml](.github/workflows/windows.yml), which builds
 and tests the Windows version on GitHub.
 

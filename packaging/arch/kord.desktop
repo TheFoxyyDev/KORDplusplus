@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=KORD
+GenericName=Vocal Digital Audio Workstation
+Comment=Open source vocal DAW for recording, comping, and mixing vocals
+Exec=kord %f
+Icon=kord
+Terminal=false
+Categories=AudioVideo;Audio;Recorder;Sequencer;
+MimeType=application/x-kord-project;
+StartupWMClass=KORD
